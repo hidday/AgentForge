@@ -17,6 +17,71 @@ const echoSchema = z.object({
   payload: z.object({ value: z.string() }),
 });
 
+describe("CursorRunner.run() arg/context/stdin building", () => {
+  it("passes a process context when input.runId is set", async () => {
+    const validBlock = `BEGIN_STRUCTURED_OUTPUT\n{"success":true,"stage":"planner","payload":{"value":"ok"}}\nEND_STRUCTURED_OUTPUT`;
+    const processRunner = makeMockProcessRunner({
+      stdout: validBlock,
+      stderr: "",
+      exitCode: 0,
+      durationMs: 50,
+      timedOut: false,
+    });
+    const logger = makeMockLogger();
+    const runner = new CursorRunner(
+      processRunner as never,
+      "cursor",
+      [],
+      "claude-4.6-sonnet",
+      logger as never,
+    );
+
+    await runner.run(
+      { prompt: "x", workingDirectory: "/tmp", timeoutMs: 1000, runId: "run-3" },
+      "planner",
+      echoSchema,
+    );
+
+    const callArgs = processRunner.execute.mock.calls[0][0] as {
+      context?: { runId: string; stage: string; runtime: string };
+    };
+    expect(callArgs.context).toEqual({ runId: "run-3", stage: "planner", runtime: "cursor" });
+  });
+
+  it("prepends the system prompt to stdin when input.systemPrompt is set", async () => {
+    const validBlock = `BEGIN_STRUCTURED_OUTPUT\n{"success":true,"stage":"planner","payload":{"value":"ok"}}\nEND_STRUCTURED_OUTPUT`;
+    const processRunner = makeMockProcessRunner({
+      stdout: validBlock,
+      stderr: "",
+      exitCode: 0,
+      durationMs: 50,
+      timedOut: false,
+    });
+    const logger = makeMockLogger();
+    const runner = new CursorRunner(
+      processRunner as never,
+      "cursor",
+      [],
+      "claude-4.6-sonnet",
+      logger as never,
+    );
+
+    await runner.run(
+      {
+        prompt: "Do the task.",
+        systemPrompt: "You are a planner.",
+        workingDirectory: "/tmp",
+        timeoutMs: 1000,
+      },
+      "planner",
+      echoSchema,
+    );
+
+    const callArgs = processRunner.execute.mock.calls[0][0] as { stdinData: string };
+    expect(callArgs.stdinData).toBe("You are a planner.\n\n---\n\nDo the task.");
+  });
+});
+
 describe("CursorRunner.run() error reporting", () => {
   it("logs an outputSnippet from the unwrapped envelope on non-zero exit with no structured output", async () => {
     const envelope = JSON.stringify({
@@ -55,6 +120,33 @@ describe("CursorRunner.run() error reporting", () => {
     );
     expect(logFields).toMatchObject({ stage: "planner", exitCode: 1, stderr: "" });
     expect(logFields.outputSnippet).toContain("rate limit exceeded for org=acme");
+  });
+
+  it("truncates a stderr tail longer than 500 chars, keeping only the most recent characters", async () => {
+    const longStderr = "x".repeat(600);
+    const processRunner = makeMockProcessRunner({
+      stdout: "panic",
+      stderr: longStderr,
+      exitCode: 1,
+      durationMs: 50,
+      timedOut: false,
+    });
+    const logger = makeMockLogger();
+    const runner = new CursorRunner(
+      processRunner as never,
+      "cursor",
+      [],
+      "claude-4.6-sonnet",
+      logger as never,
+    );
+
+    await expect(
+      runner.run({ prompt: "x", workingDirectory: "/tmp", timeoutMs: 1000 }, "planner", echoSchema),
+    ).rejects.toThrow();
+
+    const [logFields] = logger.error.mock.calls[0]!;
+    expect(logFields.stderr).toBe(`…${"x".repeat(500)}`);
+    expect(logFields.stderr.length).toBe(501);
   });
 
   it("falls back to raw stdout in the snippet when output is not a JSON envelope", async () => {

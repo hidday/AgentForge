@@ -278,6 +278,17 @@ describe("GET /api/runs/:id/skills", () => {
     });
   });
 
+  describe("(j2) Invalid case: empty runId path segment", () => {
+    it("returns 400 when the :id path segment is empty", async () => {
+      const { app } = await buildApp();
+
+      const response = await app.inject({ method: "GET", url: "/api/runs//skills" });
+
+      expect(response.statusCode).toBe(400);
+      expect(response.json()).toEqual({ error: "runId is required" });
+    });
+  });
+
   describe("(k) Empty case: no SKILL_INJECTION or SKILL_DISTILLATION events", () => {
     it("returns { injectedSkills: [], distillationDecision: null } with status 200", async () => {
       const { app } = await buildApp({ events: [] });
@@ -330,6 +341,103 @@ describe("GET /api/runs/:id/skills", () => {
       expect(body.injectedSkills).toEqual([]);
       expect(body.distillationDecision?.shouldPersist).toBe(false);
       expect(body.distillationDecision?.displacedSkillId).toBeNull();
+    });
+  });
+
+  describe("(p) SKILL_INJECTION event with no skillIds field at all", () => {
+    it("defaults to an empty id list and returns no injectedSkills", async () => {
+      const events = [
+        {
+          id: "event-1",
+          runId: "run-1",
+          eventType: "SKILL_INJECTION",
+          source: "orchestrator",
+          payloadJson: {},
+          createdAt: new Date(),
+        },
+      ];
+
+      const { app } = await buildApp({ events });
+
+      const response = await app.inject({ method: "GET", url: "/api/runs/run-1/skills" });
+
+      expect(response.statusCode).toBe(200);
+      const body = response.json() as { injectedSkills: unknown[] };
+      expect(body.injectedSkills).toEqual([]);
+    });
+  });
+
+  describe("(q) SKILL_DISTILLATION event with a minimal payload (every optional field omitted)", () => {
+    it("defaults shouldPersist/reason/taskCategory/name/description/displacedSkillId", async () => {
+      const events = [
+        {
+          id: "event-1",
+          runId: "run-1",
+          eventType: "SKILL_DISTILLATION",
+          source: "distillation-agent",
+          payloadJson: {},
+          createdAt: new Date(),
+        },
+      ];
+
+      const { app } = await buildApp({ events });
+
+      const response = await app.inject({ method: "GET", url: "/api/runs/run-1/skills" });
+
+      expect(response.statusCode).toBe(200);
+      const body = response.json() as {
+        distillationDecision: {
+          shouldPersist: boolean;
+          reason: string;
+          taskCategory: string | null;
+          name: string | null;
+          description: string | null;
+          displacedSkillId: string | null;
+        } | null;
+      };
+      expect(body.distillationDecision).toEqual({
+        shouldPersist: false,
+        reason: "",
+        taskCategory: null,
+        name: null,
+        description: null,
+        displacedSkillId: null,
+      });
+    });
+  });
+
+  describe("(r) Distilled skill found via fallback, filling in name/description from the skill", () => {
+    it("fills distillationDecision.name/description from the skill when the event omitted them", async () => {
+      const distilled = makeSkill("fallback-skill-1");
+      distilled.name = "fallback-name";
+      distilled.description = "fallback-description";
+
+      const eventTime = new Date("2026-06-08T16:26:58.000Z");
+      const events = [
+        {
+          id: "event-1",
+          runId: "run-1",
+          eventType: "SKILL_DISTILLATION",
+          source: "distillation-agent",
+          payloadJson: {
+            shouldPersist: true,
+            taskCategory: "auth middleware",
+          },
+          createdAt: eventTime,
+        },
+      ];
+
+      const { app, mockAgentSkillRepo } = await buildApp({ events });
+      mockAgentSkillRepo.findByRepoCategoryNearTime.mockResolvedValue(distilled);
+
+      const response = await app.inject({ method: "GET", url: "/api/runs/run-1/skills" });
+
+      expect(response.statusCode).toBe(200);
+      const body = response.json() as {
+        distillationDecision: { name: string | null; description: string | null };
+      };
+      expect(body.distillationDecision.name).toBe("fallback-name");
+      expect(body.distillationDecision.description).toBe("fallback-description");
     });
   });
 

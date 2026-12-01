@@ -106,6 +106,29 @@ function buildPlanReviserAgent() {
   return { agent, getPrompt: () => capturedPrompt };
 }
 
+describe("PlanReviserAgent.run() operator note", () => {
+  it("injects an Operator Note section into the prompt when options.operatorNote is given", async () => {
+    const { agent, getPrompt } = buildPlanReviserAgent();
+
+    await agent.run(makePlan(), makePlanReview(), makeTaskBundle(), "run-1", {
+      operatorNote: "Keep the migration backward-compatible.",
+    });
+
+    const prompt = getPrompt();
+    expect(prompt).toContain("## Operator Note");
+    expect(prompt).toContain("Keep the migration backward-compatible.");
+  });
+
+  it("omits the Operator Note section when absent", async () => {
+    const { agent, getPrompt } = buildPlanReviserAgent();
+
+    await agent.run(makePlan(), makePlanReview(), makeTaskBundle(), "run-1");
+
+    const prompt = getPrompt();
+    expect(prompt).not.toContain("## Operator Note");
+  });
+});
+
 describe("PlanReviserAgent.run() relatedContext rendering", () => {
   it("renders the Related Linear Context section when bundle has relatedContext", async () => {
     const { agent, getPrompt } = buildPlanReviserAgent();

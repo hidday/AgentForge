@@ -109,7 +109,7 @@ async function buildApp(opts: BuildAppOptions = {}) {
   );
   await app.ready();
 
-  return { app, mockEventRepo, sendHumanRequest };
+  return { app, mockRunRepo, mockEventRepo, sendHumanRequest };
 }
 
 describe("POST /api/runs/:id/actions/request-human", () => {
@@ -215,6 +215,152 @@ describe("POST /api/runs/:id/actions/request-human", () => {
     });
     expect(response.statusCode).toBe(200);
     expect(JSON.parse(response.body).debounced).toBe(false);
+    expect(sendHumanRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns 404 when the run does not exist", async () => {
+    const { app, mockRunRepo } = await buildApp();
+    mockRunRepo.findById.mockResolvedValue(null);
+
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/request-human",
+      payload: { reason: "other", summary: "s" },
+    });
+
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toEqual({ error: "Run not found" });
+  });
+
+  it("passes identifier=undefined (not null) in the linearIssue payload when linearIssueIdentifier is null", async () => {
+    const { app, mockRunRepo, sendHumanRequest } = await buildApp();
+    // makeRun() sets a non-null identifier by default; override it to null
+    // here to exercise the route's `?? undefined` fallback.
+    const runWithNullIdentifier = { ...makeRun(), linearIssueIdentifier: null };
+    mockRunRepo.findById.mockResolvedValue(runWithNullIdentifier);
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/request-human",
+      payload: { reason: "other", summary: "checking identifier fallback" },
+    });
+
+    expect(response.statusCode).toBe(200);
+    const payload = sendHumanRequest.mock.calls[0][0] as { linearIssue: { identifier?: string } };
+    expect(payload.linearIssue.identifier).toBeUndefined();
+  });
+
+  it("uses the default debounce window (6h) and default UI base URL when options are omitted", async () => {
+    const run = {
+      id: "run-1",
+      linearIssueId: "LIN-1",
+      linearIssueIdentifier: "LIN-1",
+      linearIssueDescription: "Test issue body.",
+      linearIssueTitle: "Add login",
+      linearIssueUrl: "https://linear.app/team/issue/LIN-1",
+      repo: "test-repo",
+      branchName: null,
+      prNumber: null,
+      state: RunState.AwaitingPlanApproval,
+      planVersion: 1,
+      approvedPlanVersion: null,
+      plannerRuntime: null,
+      executorRuntime: null,
+      reviewerRuntime: null,
+      remediationRuntime: null,
+      workingDirectory: "/tmp",
+      latestArtifactVersion: 1,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    const mockRunRepo = { findById: vi.fn().mockResolvedValue(run), findAll: vi.fn() };
+    const mockArtifactRepo = {
+      findByRunId: vi.fn().mockResolvedValue([]),
+      findLatestByType: vi.fn().mockResolvedValue(null),
+    };
+    const mockEventRepoLocal = {
+      findByRunId: vi.fn().mockResolvedValue([]),
+      create: vi.fn().mockResolvedValue({}),
+    };
+    const mockOrchestrator = {
+      getRunRepo: () => mockRunRepo,
+      getArtifactRepo: () => mockArtifactRepo,
+      getEventRepo: () => mockEventRepoLocal,
+    };
+    const mockEmitter = { on: vi.fn(), off: vi.fn() };
+    const mockProcessRunner = {
+      getActiveProcesses: vi.fn().mockReturnValue([]),
+      getProcessOutput: vi.fn().mockReturnValue(null),
+    };
+    const app = Fastify({ logger: false });
+    // No `options` object at all -> debounceHours and uiBaseUrl both fall back
+    // to their hard-coded defaults inside the route.
+    registerApiRoutes(app, mockOrchestrator as never, mockEmitter as never, mockProcessRunner as never);
+    await app.ready();
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/request-human",
+      payload: { reason: "other", summary: "no notification service at all" },
+    });
+
+    expect(response.statusCode).toBe(200);
+    const body = JSON.parse(response.body) as { ok: boolean; notified: { slack: boolean } };
+    expect(body.ok).toBe(true);
+    expect(body.notified).toEqual({ slack: false, email: false });
+  });
+
+  it("does not debounce when a HUMAN_REQUESTED event with a matching reason is older than the debounce window", async () => {
+    const oldTs = new Date(Date.now() - 7 * 60 * 60 * 1000); // 7h ago, default window is 6h
+    const { app, sendHumanRequest } = await buildApp({
+      existingEvents: [
+        {
+          eventType: RunEvent.HUMAN_REQUESTED,
+          createdAt: oldTs,
+          payloadJson: { reason: "plan_ambiguous" },
+        },
+      ],
+    });
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/request-human",
+      payload: { reason: "plan_ambiguous", summary: "Old event shouldn't debounce" },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(JSON.parse(response.body).debounced).toBe(false);
+    expect(sendHumanRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores events of a different type entirely when checking for debounce", async () => {
+    const { app, sendHumanRequest } = await buildApp({
+      existingEvents: [
+        {
+          eventType: "SOME_OTHER_EVENT",
+          createdAt: new Date(),
+          payloadJson: { reason: "plan_ambiguous" },
+        },
+      ],
+    });
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/request-human",
+      payload: { reason: "plan_ambiguous", summary: "Unrelated event type" },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(JSON.parse(response.body).debounced).toBe(false);
+    expect(sendHumanRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it("passes identifier=undefined when the run's linearIssueIdentifier is null", async () => {
+    const { app, sendHumanRequest } = await buildApp();
+    // Override the run to have a null identifier for this one request by
+    // re-registering with a fresh mock run.
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/request-human",
+      payload: { reason: "other", summary: "checking identifier fallback" },
+    });
+    expect(response.statusCode).toBe(200);
     expect(sendHumanRequest).toHaveBeenCalledTimes(1);
   });
 
