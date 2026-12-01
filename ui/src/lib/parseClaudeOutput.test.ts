@@ -328,6 +328,21 @@ describe("parseClaudeOutput – partial line noise filtering", () => {
     expect(parseClaudeOutput(fragment)).toEqual([]);
   });
 
+  it("filters a stop_reason/stop_sequence null pair even when no other noise pattern matches", () => {
+    // Deliberately avoids METADATA_NOISE_RE terms (no input_tokens/output_tokens/etc.)
+    // and the parent_tool_use_id+session_id pair, so this only passes through
+    // isNoiseLine's dedicated stop_reason/stop_sequence branch.
+    const fragment = 'some fragment"},"stop_reason":null,"stop_sequence":null,"foo":"bar"}';
+    expect(parseClaudeOutput(fragment)).toEqual([]);
+  });
+
+  it("does NOT filter a line with only stop_reason:null but no stop_sequence:null", () => {
+    const fragment = "a plain line with stop_reason:null but nothing else matching";
+    expect(parseClaudeOutput(fragment)).toEqual<ParsedBlock[]>([
+      { type: "raw", content: fragment },
+    ]);
+  });
+
   it("keeps genuine non-JSON raw lines", () => {
     const result = parseClaudeOutput("Error: command not found");
     expect(result).toEqual<ParsedBlock[]>([{ type: "raw", content: "Error: command not found" }]);
@@ -336,6 +351,145 @@ describe("parseClaudeOutput – partial line noise filtering", () => {
   it("keeps plain text raw lines", () => {
     const result = parseClaudeOutput("Processing files...");
     expect(result).toEqual<ParsedBlock[]>([{ type: "raw", content: "Processing files..." }]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Top-level non-object / non-array JSON values
+// ---------------------------------------------------------------------------
+describe("parseClaudeOutput – top-level primitive JSON values", () => {
+  it("produces no block for a bare JSON number", () => {
+    expect(parseClaudeOutput("42")).toEqual([]);
+  });
+
+  it("treats a bare JSON null literal as a raw line (tryParseJSON can't distinguish it from a parse failure)", () => {
+    // parseClaudeOutput checks `if (!parsed)` rather than catching the parse
+    // failure explicitly, so a line that is valid JSON `null` is indistinguishable
+    // from unparseable input and falls through to the raw-line path.
+    expect(parseClaudeOutput("null")).toEqual<ParsedBlock[]>([{ type: "raw", content: "null" }]);
+  });
+
+  it("produces no block for a bare JSON boolean", () => {
+    expect(parseClaudeOutput("true")).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// tool_use_result with a non-string, non-object value
+// ---------------------------------------------------------------------------
+describe("parseClaudeOutput – tool_use_result with an unsupported value type", () => {
+  it("produces no block when tool_use_result is a number", () => {
+    const line = JSON.stringify({ tool_use_result: 123 });
+    expect(parseClaudeOutput(line)).toEqual([]);
+  });
+
+  it("produces no block when tool_use_result is null", () => {
+    const line = JSON.stringify({ tool_use_result: null });
+    expect(parseClaudeOutput(line)).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// content_block_start with a non-tool_use content_block
+// ---------------------------------------------------------------------------
+describe("parseClaudeOutput – content_block_start with a non-tool_use block", () => {
+  it("produces no block when the content_block type is not tool_use", () => {
+    const line = JSON.stringify({
+      type: "content_block_start",
+      content_block: { type: "text", text: "" },
+    });
+    expect(parseClaudeOutput(line)).toEqual([]);
+  });
+
+  it("produces no block when the content_block is tool_use but name is missing", () => {
+    const line = JSON.stringify({
+      type: "content_block_start",
+      content_block: { type: "tool_use", input: { command: "ls" } },
+    });
+    expect(parseClaudeOutput(line)).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// extractFromContentArray – non-object items and unrecognized entry types
+// ---------------------------------------------------------------------------
+describe("parseClaudeOutput – content array with skippable/unrecognized entries", () => {
+  it("skips primitive (non-object) items in a content array", () => {
+    const line = JSON.stringify({ content: ["a string item", 5, null, { type: "text", text: "kept" }] });
+    const result = parseClaudeOutput(line);
+    expect(result).toEqual<ParsedBlock[]>([{ type: "text", content: "kept" }]);
+  });
+
+  it("produces no block for a content-array entry whose type isn't text/tool_use/tool_result", () => {
+    const line = JSON.stringify({ content: [{ type: "thinking", thinking: "hmm" }] });
+    expect(parseClaudeOutput(line)).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// tool_result content field variations (string / object / other)
+// ---------------------------------------------------------------------------
+describe("parseClaudeOutput – tool_result content field variations", () => {
+  it("JSON-stringifies an object tool_result content", () => {
+    const line = JSON.stringify([{ type: "tool_result", content: { foo: 1 } }]);
+    const result = parseClaudeOutput(line);
+    expect(result).toEqual<ParsedBlock[]>([
+      { type: "tool_result", content: JSON.stringify({ foo: 1 }), isError: false },
+    ]);
+  });
+
+  it("stringifies a non-string, non-object tool_result content via String()", () => {
+    const line = JSON.stringify([{ type: "tool_result", content: 42 }]);
+    const result = parseClaudeOutput(line);
+    expect(result).toEqual<ParsedBlock[]>([
+      { type: "tool_result", content: "42", isError: false },
+    ]);
+  });
+
+  it("falls back to an empty string when tool_result has no content field at all", () => {
+    const line = JSON.stringify([{ type: "tool_result" }]);
+    const result = parseClaudeOutput(line);
+    expect(result).toEqual<ParsedBlock[]>([
+      { type: "tool_result", content: "", isError: false },
+    ]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// formatToolInput field fallbacks
+// ---------------------------------------------------------------------------
+describe("parseClaudeOutput – formatToolInput field fallbacks", () => {
+  it("returns an empty string when the tool_use input is not an object", () => {
+    const line = JSON.stringify({ content: [{ type: "tool_use", name: "Noop" }] });
+    const result = parseClaudeOutput(line);
+    expect(result[0].content).toBe("");
+  });
+
+  it("falls back to the path field when no command/file_path is present", () => {
+    const line = JSON.stringify({
+      content: [{ type: "tool_use", name: "Glob", input: { path: "/some/dir" } }],
+    });
+    const result = parseClaudeOutput(line);
+    expect(result[0].content).toBe("/some/dir");
+  });
+
+  it("returns short tool-input content unmodified (no truncation under 200 chars)", () => {
+    const line = JSON.stringify({
+      content: [{ type: "tool_use", name: "Write", input: { content: "short text" } }],
+    });
+    const result = parseClaudeOutput(line);
+    expect(result[0].content).toBe("short text");
+  });
+
+  it("truncates a long JSON summary fallback with an ellipsis", () => {
+    const line = JSON.stringify({
+      content: [
+        { type: "tool_use", name: "Custom", input: { unknownField: "x".repeat(250) } },
+      ],
+    });
+    const result = parseClaudeOutput(line);
+    expect(result[0].content.length).toBe(201);
+    expect(result[0].content.endsWith("…")).toBe(true);
   });
 });
 
