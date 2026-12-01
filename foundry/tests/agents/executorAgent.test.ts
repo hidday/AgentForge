@@ -195,6 +195,75 @@ describe("ExecutorAgent.run()", () => {
     expect(githubClient.createDraftPR).not.toHaveBeenCalled();
   });
 
+  it("injects an Operator Note section into the user prompt when options.operatorNote is given", async () => {
+    const { agent, getUserPrompt, logger } = buildAgent();
+
+    await agent.run(makePlan(), makeTaskBundle(), "run-1", undefined, {
+      operatorNote: "Please double-check the rate limiter before merging.",
+    });
+
+    const userPrompt = getUserPrompt();
+    expect(userPrompt).toContain("## Operator Note");
+    expect(userPrompt).toContain("Please double-check the rate limiter before merging.");
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({ hasOperatorNote: true }),
+      "Starting executor agent",
+    );
+  });
+
+  it("omits the Operator Note section when no operatorNote is given", async () => {
+    const { agent, getUserPrompt, logger } = buildAgent();
+
+    await agent.run(makePlan(), makeTaskBundle(), "run-1");
+
+    const userPrompt = getUserPrompt();
+    expect(userPrompt).not.toContain("## Operator Note");
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({ hasOperatorNote: false, isRetry: false }),
+      "Starting executor agent",
+    );
+  });
+
+  it("marks isRetry true when a retry context has an existing branch", async () => {
+    const { agent, logger } = buildAgent();
+
+    await agent.run(makePlan(), makeTaskBundle(), "run-1", { existingBranch: "ai/lin-1" });
+
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({ isRetry: true }),
+      "Starting executor agent",
+    );
+  });
+
+  it("marks isRetry true when a retry context has only an existing PR number (no branch)", async () => {
+    const { agent, logger } = buildAgent();
+
+    await agent.run(makePlan(), makeTaskBundle(), "run-1", { existingPR: 555 });
+
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({ isRetry: true }),
+      "Starting executor agent",
+    );
+  });
+
+  it("reports checksPass=false in the completion log when any check fails", async () => {
+    const { agent, logger } = buildAgent({
+      checks: {
+        lint: { status: "pass", details: "ok" },
+        typecheck: { status: "fail", details: "type error" },
+        tests: { status: "pass", details: "ok" },
+      },
+    });
+
+    await agent.run(makePlan(), makeTaskBundle(), "run-1");
+
+    const completionLog = logger.info.mock.calls.find(
+      (c: unknown[]) => c[1] === "Execution completed",
+    );
+    const payload = completionLog?.[0] as Record<string, unknown> | undefined;
+    expect(payload?.checksPass).toBe(false);
+  });
+
   it("logs the score and executionVersion in the completion event", async () => {
     const { agent, logger } = buildAgent({ score: 0.42 });
 

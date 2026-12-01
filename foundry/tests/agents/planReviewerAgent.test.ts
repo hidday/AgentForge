@@ -90,6 +90,29 @@ function buildPlanReviewerAgent() {
   return { agent, getPrompt: () => capturedPrompt };
 }
 
+describe("PlanReviewerAgent.run() operator note", () => {
+  it("injects an Operator Note section into the prompt when options.operatorNote is given", async () => {
+    const { agent, getPrompt } = buildPlanReviewerAgent();
+
+    await agent.run(makePlan(), makeTaskBundle(), "run-1", {
+      operatorNote: "Please check backward compatibility.",
+    });
+
+    const prompt = getPrompt();
+    expect(prompt).toContain("## Operator Note");
+    expect(prompt).toContain("Please check backward compatibility.");
+  });
+
+  it("omits the Operator Note section when absent", async () => {
+    const { agent, getPrompt } = buildPlanReviewerAgent();
+
+    await agent.run(makePlan(), makeTaskBundle(), "run-1");
+
+    const prompt = getPrompt();
+    expect(prompt).not.toContain("## Operator Note");
+  });
+});
+
 describe("PlanReviewerAgent.run() relatedContext rendering", () => {
   it("renders the Related Linear Context section when bundle has relatedContext", async () => {
     const { agent, getPrompt } = buildPlanReviewerAgent();
