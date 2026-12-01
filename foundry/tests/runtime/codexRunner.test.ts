@@ -17,6 +17,95 @@ const echoSchema = z.object({
   payload: z.object({ value: z.string() }),
 });
 
+describe("CodexRunner.run() context and stdin building", () => {
+  it("passes a process context when input.runId is set", async () => {
+    const stdout = `BEGIN_STRUCTURED_OUTPUT\n{"success":true,"stage":"planner","payload":{"value":"ok"}}\nEND_STRUCTURED_OUTPUT`;
+    const processRunner = makeMockProcessRunner({
+      stdout,
+      stderr: "",
+      exitCode: 0,
+      durationMs: 50,
+      timedOut: false,
+    });
+    const logger = makeMockLogger();
+    const runner = new CodexRunner(
+      processRunner as never,
+      "codex",
+      ["exec", "-"],
+      "gpt-5.6-sol",
+      logger as never,
+    );
+
+    await runner.run(
+      { prompt: "x", workingDirectory: "/tmp", timeoutMs: 1000, runId: "run-9" },
+      "planner",
+      echoSchema,
+    );
+
+    const callArgs = processRunner.execute.mock.calls[0][0] as {
+      context?: { runId: string; stage: string; runtime: string };
+    };
+    expect(callArgs.context).toEqual({ runId: "run-9", stage: "planner", runtime: "codex" });
+  });
+
+  it("prepends --model directly when baseArgs does not start with 'exec'", async () => {
+    const stdout = `BEGIN_STRUCTURED_OUTPUT\n{"success":true,"stage":"planner","payload":{"value":"ok"}}\nEND_STRUCTURED_OUTPUT`;
+    const processRunner = makeMockProcessRunner({
+      stdout,
+      stderr: "",
+      exitCode: 0,
+      durationMs: 50,
+      timedOut: false,
+    });
+    const logger = makeMockLogger();
+    const runner = new CodexRunner(
+      processRunner as never,
+      "codex",
+      ["--flag"],
+      "gpt-5.6-sol",
+      logger as never,
+    );
+
+    await runner.run({ prompt: "x", workingDirectory: "/tmp", timeoutMs: 1000 }, "planner", echoSchema);
+
+    const callArgs = processRunner.execute.mock.calls[0][0] as { args: string[] };
+    expect(callArgs.args).toEqual(["--model", "gpt-5.6-sol", "--flag"]);
+  });
+
+  it("prepends the system prompt to stdin when input.systemPrompt is set", async () => {
+    const stdout = `BEGIN_STRUCTURED_OUTPUT\n{"success":true,"stage":"planner","payload":{"value":"ok"}}\nEND_STRUCTURED_OUTPUT`;
+    const processRunner = makeMockProcessRunner({
+      stdout,
+      stderr: "",
+      exitCode: 0,
+      durationMs: 50,
+      timedOut: false,
+    });
+    const logger = makeMockLogger();
+    const runner = new CodexRunner(
+      processRunner as never,
+      "codex",
+      ["exec", "-"],
+      "gpt-5.6-sol",
+      logger as never,
+    );
+
+    await runner.run(
+      {
+        prompt: "Do the task.",
+        systemPrompt: "You are a planner.",
+        workingDirectory: "/tmp",
+        timeoutMs: 1000,
+      },
+      "planner",
+      echoSchema,
+    );
+
+    const callArgs = processRunner.execute.mock.calls[0][0] as { stdinData: string };
+    expect(callArgs.stdinData).toBe("You are a planner.\n\n---\n\nDo the task.");
+  });
+});
+
 describe("CodexRunner.run() error reporting", () => {
   it("includes a tail snippet of stdout in the error log on non-zero exit with no structured output", async () => {
     const longThinking = "thinking step ".repeat(100);

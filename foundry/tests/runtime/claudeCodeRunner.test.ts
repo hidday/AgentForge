@@ -31,6 +31,209 @@ BEGIN_STRUCTURED_OUTPUT
 END_STRUCTURED_OUTPUT
 `;
 
+describe("ClaudeCodeRunner.run() arg building", () => {
+  it("includes --system-prompt when input.systemPrompt is set", async () => {
+    const processRunner = makeMockProcessRunner({
+      stdout: validStructuredOutput,
+      stderr: "",
+      exitCode: 0,
+      durationMs: 100,
+      timedOut: false,
+    });
+    const logger = makeMockLogger();
+    const runner = new ClaudeCodeRunner(
+      processRunner as never,
+      "claude",
+      ["--base-flag"],
+      "claude-opus-4-8",
+      logger as never,
+    );
+
+    await runner.run(
+      { prompt: "x", systemPrompt: "You are a planner.", workingDirectory: "/tmp", timeoutMs: 1000 },
+      "planner",
+      echoSchema,
+    );
+
+    const callArgs = processRunner.execute.mock.calls[0][0] as { args: string[] };
+    expect(callArgs.args).toContain("--system-prompt");
+    expect(callArgs.args).toContain("You are a planner.");
+  });
+
+  it("passes a process context when input.runId is set", async () => {
+    const processRunner = makeMockProcessRunner({
+      stdout: validStructuredOutput,
+      stderr: "",
+      exitCode: 0,
+      durationMs: 100,
+      timedOut: false,
+    });
+    const logger = makeMockLogger();
+    const runner = new ClaudeCodeRunner(
+      processRunner as never,
+      "claude",
+      [],
+      "claude-opus-4-8",
+      logger as never,
+    );
+
+    await runner.run(
+      { prompt: "x", workingDirectory: "/tmp", timeoutMs: 1000, runId: "run-7" },
+      "planner",
+      echoSchema,
+    );
+
+    const callArgs = processRunner.execute.mock.calls[0][0] as {
+      context?: { runId: string; stage: string; runtime: string };
+    };
+    expect(callArgs.context).toEqual({ runId: "run-7", stage: "planner", runtime: "claude-code" });
+  });
+
+  it("omits the process context when input.runId is not set", async () => {
+    const processRunner = makeMockProcessRunner({
+      stdout: validStructuredOutput,
+      stderr: "",
+      exitCode: 0,
+      durationMs: 100,
+      timedOut: false,
+    });
+    const logger = makeMockLogger();
+    const runner = new ClaudeCodeRunner(
+      processRunner as never,
+      "claude",
+      [],
+      "claude-opus-4-8",
+      logger as never,
+    );
+
+    await runner.run({ prompt: "x", workingDirectory: "/tmp", timeoutMs: 1000 }, "planner", echoSchema);
+
+    const callArgs = processRunner.execute.mock.calls[0][0] as { context?: unknown };
+    expect(callArgs.context).toBeUndefined();
+  });
+
+  it("omits --system-prompt when input.systemPrompt is not set", async () => {
+    const processRunner = makeMockProcessRunner({
+      stdout: validStructuredOutput,
+      stderr: "",
+      exitCode: 0,
+      durationMs: 100,
+      timedOut: false,
+    });
+    const logger = makeMockLogger();
+    const runner = new ClaudeCodeRunner(
+      processRunner as never,
+      "claude",
+      [],
+      "claude-opus-4-8",
+      logger as never,
+    );
+
+    await runner.run({ prompt: "x", workingDirectory: "/tmp", timeoutMs: 1000 }, "planner", echoSchema);
+
+    const callArgs = processRunner.execute.mock.calls[0][0] as { args: string[] };
+    expect(callArgs.args).not.toContain("--system-prompt");
+  });
+});
+
+describe("ClaudeCodeRunner NDJSON envelope unwrapping", () => {
+  it("scans an NDJSON stream from the end and extracts the last line with type=result", async () => {
+    const ndjson = [
+      JSON.stringify({ type: "system", subtype: "init" }),
+      JSON.stringify({ type: "assistant", message: { content: "thinking..." } }),
+      "not even json",
+      JSON.stringify({ type: "result", is_error: false, result: validStructuredOutput }),
+    ].join("\n");
+
+    const processRunner = makeMockProcessRunner({
+      stdout: ndjson,
+      stderr: "",
+      exitCode: 0,
+      durationMs: 100,
+      timedOut: false,
+    });
+    const logger = makeMockLogger();
+    const runner = new ClaudeCodeRunner(
+      processRunner as never,
+      "claude",
+      [],
+      "claude-opus-4-8",
+      logger as never,
+    );
+
+    const output = await runner.run(
+      { prompt: "x", workingDirectory: "/tmp", timeoutMs: 1000 },
+      "planner",
+      echoSchema,
+    );
+
+    expect(output.raw).toBe(validStructuredOutput);
+    expect(output.parsed.payload.value).toBe("ok");
+  });
+
+  it("falls back to the raw stdout when no NDJSON line has type=result", async () => {
+    const ndjson = [
+      JSON.stringify({ type: "system", subtype: "init" }),
+      JSON.stringify({ type: "assistant", message: { content: "thinking..." } }),
+    ].join("\n");
+
+    const processRunner = makeMockProcessRunner({
+      stdout: ndjson,
+      stderr: "",
+      exitCode: 1,
+      durationMs: 100,
+      timedOut: false,
+    });
+    const logger = makeMockLogger();
+    const runner = new ClaudeCodeRunner(
+      processRunner as never,
+      "claude",
+      [],
+      "claude-opus-4-8",
+      logger as never,
+    );
+
+    // No structured-output delimiter in the raw fallback text, so parsing
+    // downstream throws — but unwrapClaudeEnvelope's fallback-to-raw branch
+    // (the code path this test targets) has already run by that point.
+    await expect(
+      runner.run({ prompt: "x", workingDirectory: "/tmp", timeoutMs: 1000 }, "planner", echoSchema),
+    ).rejects.toThrow(/BEGIN_STRUCTURED_OUTPUT/);
+  });
+
+  it("skips blank lines while scanning an NDJSON stream for the result line", async () => {
+    const ndjson = [
+      JSON.stringify({ type: "result", is_error: false, result: validStructuredOutput }),
+      "",
+      "   ",
+    ].join("\n");
+
+    const processRunner = makeMockProcessRunner({
+      stdout: ndjson,
+      stderr: "",
+      exitCode: 0,
+      durationMs: 100,
+      timedOut: false,
+    });
+    const logger = makeMockLogger();
+    const runner = new ClaudeCodeRunner(
+      processRunner as never,
+      "claude",
+      [],
+      "claude-opus-4-8",
+      logger as never,
+    );
+
+    const output = await runner.run(
+      { prompt: "x", workingDirectory: "/tmp", timeoutMs: 1000 },
+      "planner",
+      echoSchema,
+    );
+
+    expect(output.raw).toBe(validStructuredOutput);
+  });
+});
+
 describe("ClaudeCodeRunner.run() error reporting", () => {
   it("logs upstreamApiError=true with the unwrapped result text when CLI returns is_error envelope", async () => {
     // Reproduces the real-world failure mode we hit on plan-reviser:
@@ -294,6 +497,34 @@ describe("ClaudeCodeRunner.chatRun() — arg filtering and error surfacing", () 
 
     const { args } = processRunner.execute.mock.calls[0]![0] as { args: string[] };
     expect(args.filter((a) => a === "--dangerously-skip-permissions")).toHaveLength(0);
+  });
+
+  it("passes a process context when input.runId is set", async () => {
+    const processRunner = makeMockProcessRunner({
+      stdout: successEnvelope,
+      stderr: "",
+      exitCode: 0,
+      durationMs: 123,
+      timedOut: false,
+    });
+    const logger = makeMockLogger();
+    const runner = new ClaudeCodeRunner(
+      processRunner as never,
+      "claude",
+      [],
+      "claude-opus-4-8",
+      logger as never,
+    );
+
+    await runner.chatRun(
+      { prompt: "Hello", workingDirectory: "/tmp", timeoutMs: 1000, runId: "run-42" },
+      "chat",
+    );
+
+    const callArgs = processRunner.execute.mock.calls[0][0] as {
+      context?: { runId: string; stage: string; runtime: string };
+    };
+    expect(callArgs.context).toEqual({ runId: "run-42", stage: "chat", runtime: "claude-code" });
   });
 
   it("returns { text, durationMs } on success", async () => {
