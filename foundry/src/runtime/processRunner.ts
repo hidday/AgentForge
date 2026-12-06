@@ -146,6 +146,12 @@ export class ProcessRunner {
 
           const logPath = join(this.spoolDir, `${manifest.id}.log`);
           const logStream = createWriteStream(logPath, { flags: "a" });
+          logStream.on("error", (err) => {
+            this.logger.warn(
+              { processId: manifest.id, error: err instanceof Error ? err.message : String(err) },
+              "Failed to write to orphaned process log file",
+            );
+          });
 
           const entry: ActiveProcessEntry = {
             id: manifest.id,
@@ -299,6 +305,12 @@ export class ProcessRunner {
       if (context && processId && child.pid) {
         const logPath = join(this.spoolDir, `${processId}.log`);
         const logStream = createWriteStream(logPath, { flags: "a" });
+        logStream.on("error", (err) => {
+          this.logger.warn(
+            { processId, error: err instanceof Error ? err.message : String(err) },
+            "Failed to write to process log file",
+          );
+        });
 
         entry = {
           id: processId,

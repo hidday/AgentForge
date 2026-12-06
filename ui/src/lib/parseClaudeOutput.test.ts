@@ -17,6 +17,11 @@ describe("parseClaudeOutput – empty/trivial inputs", () => {
   it("returns [] for a string of only whitespace", () => {
     expect(parseClaudeOutput("   \n\n  ")).toEqual([]);
   });
+
+  it("ignores a line that parses to a bare JSON primitive", () => {
+    expect(parseClaudeOutput("true")).toEqual([]);
+    expect(parseClaudeOutput("42")).toEqual([]);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -110,6 +115,14 @@ describe("parseClaudeOutput – tool_use extraction", () => {
     ]);
   });
 
+  it("ignores a content_block_start event whose block is not a tool_use", () => {
+    const line = JSON.stringify({
+      type: "content_block_start",
+      content_block: { type: "text", text: "" },
+    });
+    expect(parseClaudeOutput(line)).toEqual([]);
+  });
+
   it("truncates long tool input with an ellipsis", () => {
     const longContent = "x".repeat(300);
     const line = JSON.stringify({
@@ -127,6 +140,33 @@ describe("parseClaudeOutput – tool_use extraction", () => {
     const result = parseClaudeOutput(line);
     expect(result[0].type).toBe("tool_use");
     expect(result[0].content).toContain("foo");
+  });
+
+  it("extracts the 'path' field when there is no command or file_path", () => {
+    const line = JSON.stringify({
+      content: [{ type: "tool_use", name: "Glob", input: { path: "/some/dir" } }],
+    });
+    const result = parseClaudeOutput(line);
+    expect(result[0]).toEqual<ParsedBlock>({
+      type: "tool_use",
+      content: "/some/dir",
+      toolName: "Glob",
+    });
+  });
+
+  it("truncates a long JSON-summary fallback with an ellipsis", () => {
+    const line = JSON.stringify({
+      content: [
+        {
+          type: "tool_use",
+          name: "Custom",
+          input: { aVeryLongFieldNameThatPushesTheJsonPastTheLimit: "y".repeat(250) },
+        },
+      ],
+    });
+    const result = parseClaudeOutput(line);
+    expect(result[0].content).toHaveLength(201);
+    expect(result[0].content.endsWith("…")).toBe(true);
   });
 });
 
@@ -165,6 +205,11 @@ describe("parseClaudeOutput – tool_result extraction", () => {
     expect(result[0].isError).toBe(true);
   });
 
+  it("ignores a tool_use_result that is neither a string nor an object", () => {
+    const line = JSON.stringify({ tool_use_result: 42 });
+    expect(parseClaudeOutput(line)).toEqual([]);
+  });
+
   it("skips object tool_use_result with no stdout/stderr content", () => {
     const line = JSON.stringify({ tool_use_result: { stdout: "  ", stderr: " " } });
     expect(parseClaudeOutput(line)).toEqual([]);
@@ -181,6 +226,57 @@ describe("parseClaudeOutput – tool_result extraction", () => {
   it("marks is_error:true tool_result correctly", () => {
     const line = JSON.stringify([{ type: "tool_result", content: "boom", is_error: true }]);
     expect(parseClaudeOutput(line)[0].isError).toBe(true);
+  });
+
+  it("stringifies an object tool_result content", () => {
+    const line = JSON.stringify([
+      { type: "tool_result", content: { ok: true }, is_error: false },
+    ]);
+    const result = parseClaudeOutput(line);
+    expect(result[0]).toEqual<ParsedBlock>({
+      type: "tool_result",
+      content: JSON.stringify({ ok: true }),
+      isError: false,
+    });
+  });
+
+  it("stringifies a non-string, non-object tool_result content", () => {
+    const line = JSON.stringify([{ type: "tool_result", content: 42, is_error: false }]);
+    const result = parseClaudeOutput(line);
+    expect(result[0].content).toBe("42");
+  });
+
+  it("defaults tool_result content to an empty string when the field is absent", () => {
+    const line = JSON.stringify([{ type: "tool_result", is_error: false }]);
+    const result = parseClaudeOutput(line);
+    expect(result[0].content).toBe("");
+  });
+
+  it("skips non-object entries in a content array", () => {
+    const line = JSON.stringify(["a plain string entry", { type: "text", text: "real" }]);
+    const result = parseClaudeOutput(line);
+    expect(result).toEqual<ParsedBlock[]>([{ type: "text", content: "real" }]);
+  });
+
+  it("formats a tool_use with no input as empty content", () => {
+    const line = JSON.stringify([{ type: "tool_use", name: "Noop" }]);
+    const result = parseClaudeOutput(line);
+    expect(result[0]).toEqual<ParsedBlock>({ type: "tool_use", content: "", toolName: "Noop" });
+  });
+
+  it("returns the content unchanged when it is short enough to not need truncation", () => {
+    const line = JSON.stringify([{ type: "tool_use", name: "Write", input: { content: "hi" } }]);
+    const result = parseClaudeOutput(line);
+    expect(result[0].content).toBe("hi");
+  });
+
+  it("ignores content-array entries with an unrecognized type", () => {
+    const line = JSON.stringify([
+      { type: "thinking", thinking: "internal reasoning" },
+      { type: "text", text: "visible" },
+    ]);
+    const result = parseClaudeOutput(line);
+    expect(result).toEqual<ParsedBlock[]>([{ type: "text", content: "visible" }]);
   });
 });
 
@@ -325,6 +421,11 @@ describe("parseClaudeOutput – partial line noise filtering", () => {
   it("filters partial lines with stop_reason:null + stop_sequence:null", () => {
     const fragment =
       'parser"},"caller":{"type":"direct"}}],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":2}}';
+    expect(parseClaudeOutput(fragment)).toEqual([]);
+  });
+
+  it("filters a stop_reason/stop_sequence fragment even with no other metadata markers present", () => {
+    const fragment = '"stop_reason":null,"stop_sequence":null}';
     expect(parseClaudeOutput(fragment)).toEqual([]);
   });
 

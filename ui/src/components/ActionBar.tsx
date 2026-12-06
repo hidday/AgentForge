@@ -59,6 +59,7 @@ export function ActionBar({
   const category = getStateCategory(state);
 
   async function handleConfirm(note?: string) {
+    /* v8 ignore next: defensive guard — ConfirmDialog only invokes onConfirm while open, i.e. while dialog is non-null, so this can't be exercised through the UI. */
     if (!dialog) return;
     setLoading(true);
     try {

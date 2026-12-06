@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor, act } from "@testing-library/react";
+import { render, screen, waitFor, act, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Artifact } from "@/api/client.ts";
 
@@ -212,6 +212,90 @@ describe("ChatPanel", () => {
 
     // No message should have been added to the list
     expect(screen.queryByText("Failing question")).toBeNull();
+  });
+
+  it("renders an empty string when a ChatMessage artifact's content is missing", () => {
+    const artifact: Artifact = {
+      id: "a1",
+      runId: RUN_ID,
+      type: "ChatMessage",
+      version: 1,
+      payloadJson: { role: "user" },
+      rawText: "",
+      createdAt: "2024-01-01T00:00:01Z",
+    };
+    render(<ChatPanel runId={RUN_ID} artifacts={[artifact]} />);
+    // No message count badge should show empty content as broken.
+    expect(screen.getByRole("button", { name: /chat with agent/i })).toBeDefined();
+  });
+
+  it("shows a generic error message when the rejection is not an Error instance", async () => {
+    mockApi.sendChatMessage.mockRejectedValue("raw string failure");
+
+    render(<ChatPanel runId={RUN_ID} artifacts={[]} />);
+    const input = screen.getByPlaceholderText(/ask the agent/i);
+    await userEvent.type(input, "Question");
+    await userEvent.click(screen.getByRole("button", { name: /send/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Chat request failed")).toBeDefined();
+    });
+  });
+
+  it("ignores a duplicate submit while a request is already in flight", async () => {
+    let resolveRequest!: (v: { reply: string; durationMs: number }) => void;
+    mockApi.sendChatMessage.mockReturnValue(
+      new Promise<{ reply: string; durationMs: number }>((res) => {
+        resolveRequest = res;
+      }),
+    );
+
+    render(<ChatPanel runId={RUN_ID} artifacts={[]} />);
+    const input = screen.getByPlaceholderText(/ask the agent/i);
+    await userEvent.type(input, "Question");
+    const form = input.closest("form")!;
+    fireEvent.submit(form);
+
+    expect(mockApi.sendChatMessage).toHaveBeenCalledTimes(1);
+
+    // A second submit while isLoading is true and inputValue is still
+    // populated (not yet cleared) must be a no-op.
+    fireEvent.submit(form);
+    expect(mockApi.sendChatMessage).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      resolveRequest({ reply: "Done", durationMs: 50 });
+    });
+    await waitFor(() => expect(input).toHaveProperty("value", ""));
+  });
+
+  it("collapses and re-expands the message list when the header is clicked", async () => {
+    render(<ChatPanel runId={RUN_ID} artifacts={[]} />);
+    expect(screen.getByText(/No messages yet/i)).toBeDefined();
+
+    const header = screen.getByText("Chat with Agent").closest("button")!;
+    await userEvent.click(header);
+    expect(screen.queryByText(/No messages yet/i)).toBeNull();
+
+    await userEvent.click(header);
+    expect(screen.getByText(/No messages yet/i)).toBeDefined();
+  });
+
+  it("scrolls the message list into view when scrollIntoView is available", async () => {
+    const scrollIntoView = vi.fn();
+    // jsdom does not implement scrollIntoView by default.
+    Object.defineProperty(HTMLDivElement.prototype, "scrollIntoView", {
+      value: scrollIntoView,
+      writable: true,
+      configurable: true,
+    });
+
+    render(<ChatPanel runId={RUN_ID} artifacts={[makeArtifact("user", "Hi", "a1", "2024-01-01T00:00:01Z")]} />);
+
+    expect(scrollIntoView).toHaveBeenCalledWith({ behavior: "smooth" });
+
+    // @ts-expect-error cleanup the test-only stub
+    delete HTMLDivElement.prototype.scrollIntoView;
   });
 
   it("message list does not change from artifact-derived count when only local state changes", async () => {
