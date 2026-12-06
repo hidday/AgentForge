@@ -708,3 +708,218 @@ describe("OrchestratorService comment formatting -- remaining branches", () => {
     expect(comment).not.toContain("<details>");
   });
 });
+
+// NOTE: runRemediation's final `return run;` (after `await this.markReady(runId)`
+// succeeds) is NOT exercised here. As orchestratorService.executionScore.test.ts
+// already documents, RemediationAgent never writes a new "Review" artifact, so
+// the latest Review verdict stays "changes_requested" and markReady's
+// assertCanMarkReady always throws "ready_requires_approved_verdict" immediately
+// after remediation in the current implementation. That return is genuinely
+// unreachable via any real call path today; see the final report for details
+// instead of a contrived test that fakes an artifact history the real agents
+// never produce.
+
+describe("OrchestratorService.maybeResearchAndReplan -- prior human answers forwarded to the researcher and re-plan", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("forwards existing HumanAnswers to both the answer researcher and the post-research re-plan call", async () => {
+    const answerResearcherAgent = {
+      run: vi.fn().mockResolvedValue({
+        summary: "Resolved via research",
+        answers: [{ questionId: "q1", question: "Q?", answer: "A", confidence: "high" }],
+        completedAt: "2026-01-01T00:00:00Z",
+      }),
+    };
+    const { deps, runRepo, artifactRepo, plannerAgent } = buildDeps({ answerResearcherAgent });
+    const svc = new OrchestratorService(deps as never);
+    const runPlanReviewSpy = vi.spyOn(svc, "runPlanReview").mockResolvedValue(makeRun({ state: RunState.AwaitingPlanApproval }));
+
+    const run = makeRun({ state: RunState.AwaitingPlanApproval, planVersion: 1 });
+    runRepo.findById.mockResolvedValue(run);
+
+    const existingHumanAnswers = { answers: [{ questionId: "q1", answer: "yes from human" }] };
+    artifactRepo.findLatestByType.mockImplementation((_: string, type: string) => {
+      if (type === "Plan") return Promise.resolve(asArtifact("Plan", 1, makePlan({ planVersion: 1 })));
+      if (type === "ResearchedAnswers") return Promise.resolve(null); // loop guard: not yet run
+      if (type === "HumanAnswers") return Promise.resolve(asArtifact("HumanAnswers", 1, existingHumanAnswers));
+      return Promise.resolve(null);
+    });
+
+    // Initial plan (returned by rejectPlan's planner call) has an open question,
+    // which triggers maybeResearchAndReplan.
+    const initialPlan = makePlan({
+      planVersion: 2,
+      openQuestions: [{ id: "q1", question: "Q?", requiredForExecution: false }],
+    });
+    const postResearchPlan = makePlan({ planVersion: 3, openQuestions: [] });
+    plannerAgent.run.mockResolvedValueOnce(initialPlan).mockResolvedValueOnce(postResearchPlan);
+
+    runRepo.update
+      .mockResolvedValueOnce(makeRun({ state: RunState.Planning, planVersion: 2 }))
+      .mockResolvedValueOnce(makeRun({ state: RunState.Planning, planVersion: 3 }));
+    runRepo.updateState
+      .mockResolvedValueOnce(makeRun({ state: RunState.Planning }))
+      .mockResolvedValueOnce(makeRun({ state: RunState.PlanReview, planVersion: 3 }));
+
+    await svc.rejectPlan("run-1");
+
+    // The researcher itself should have received the prior human answer.
+    expect(answerResearcherAgent.run).toHaveBeenCalledWith(
+      initialPlan,
+      expect.anything(),
+      "run-1",
+      { humanAnswers: [{ questionId: "q1", answer: "yes from human" }] },
+    );
+
+    // The post-research re-plan call (2nd plannerAgent.run call) should also carry it.
+    expect(plannerAgent.run).toHaveBeenCalledTimes(2);
+    expect(plannerAgent.run.mock.calls[1]?.[2]).toMatchObject({
+      researchedAnswers: [{ questionId: "q1", question: "Q?", answer: "A", confidence: "high" }],
+      humanAnswers: [{ questionId: "q1", answer: "yes from human" }],
+    });
+
+    expect(runPlanReviewSpy).toHaveBeenCalledWith("run-1");
+  });
+});
+
+describe("OrchestratorService.answerQuestions -- prior researched answers preserved on re-plan", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("forwards a prior non-empty ResearchedAnswers artifact to the planner alongside the new human answers", async () => {
+    const { deps, runRepo, artifactRepo, plannerAgent } = buildDeps();
+    const svc = new OrchestratorService(deps as never);
+    vi.spyOn(svc, "runPlanReview").mockResolvedValue(makeRun({ state: RunState.AwaitingPlanApproval }));
+
+    const run = makeRun({ state: RunState.HumanClarificationNeeded, planVersion: 1 });
+    runRepo.findById.mockResolvedValue(run);
+
+    const priorResearched = {
+      summary: "s",
+      answers: [{ questionId: "q2", question: "Q2?", answer: "A2", confidence: "medium" }],
+      completedAt: "2026-01-01T00:00:00Z",
+    };
+    artifactRepo.findLatestByType.mockImplementation((_: string, type: string) => {
+      if (type === "Plan")
+        return Promise.resolve(
+          asArtifact(
+            "Plan",
+            1,
+            makePlan({ openQuestions: [{ id: "q1", question: "Required?", requiredForExecution: true }] }),
+          ),
+        );
+      if (type === "TaskBundle") return Promise.resolve(asArtifact("TaskBundle", 1, makeTaskBundle()));
+      if (type === "ResearchedAnswers") return Promise.resolve(asArtifact("ResearchedAnswers", 1, priorResearched));
+      return Promise.resolve(null);
+    });
+    plannerAgent.run.mockResolvedValue(makePlan({ planVersion: 2, openQuestions: [] }));
+    runRepo.update.mockResolvedValue(makeRun({ state: RunState.Planning, planVersion: 2 }));
+    runRepo.updateState
+      .mockResolvedValueOnce(makeRun({ state: RunState.Planning }))
+      .mockResolvedValueOnce(makeRun({ state: RunState.PlanReview, planVersion: 2 }));
+
+    await svc.answerQuestions("run-1", [{ questionId: "q1", answer: "yes" }]);
+
+    expect(plannerAgent.run).toHaveBeenCalledWith(
+      expect.anything(),
+      "run-1",
+      expect.objectContaining({
+        humanAnswers: [{ questionId: "q1", answer: "yes" }],
+        researchedAnswers: [{ questionId: "q2", question: "Q2?", answer: "A2", confidence: "medium" }],
+      }),
+    );
+  });
+});
+
+describe("OrchestratorService.buildTaskBundle -- non-Error getRelatedContext failure", () => {
+  it("stringifies a non-Error value thrown by getRelatedContext", async () => {
+    const { deps, runRepo, artifactRepo, linearClient, plannerAgent, logger } = buildDeps();
+    const svc = new OrchestratorService(deps as never);
+    vi.spyOn(svc, "runPlanReview").mockResolvedValue(makeRun({ state: RunState.AwaitingPlanApproval }));
+
+    runRepo.findById.mockResolvedValue(makeRun({ state: RunState.AwaitingPlanApproval, planVersion: 1 }));
+    artifactRepo.findLatestByType.mockImplementation((_: string, type: string) =>
+      type === "Plan" ? Promise.resolve(asArtifact("Plan", 2, makePlan({ planVersion: 2 }))) : Promise.resolve(null),
+    );
+    linearClient.getRelatedContext.mockRejectedValue("related-context service down");
+    plannerAgent.run.mockResolvedValue(makePlan({ planVersion: 2, openQuestions: [] }));
+    runRepo.update.mockResolvedValue(makeRun({ state: RunState.Planning, planVersion: 2 }));
+    runRepo.updateState
+      .mockResolvedValueOnce(makeRun({ state: RunState.Planning }))
+      .mockResolvedValueOnce(makeRun({ state: RunState.PlanReview, planVersion: 2 }));
+
+    await svc.rejectPlan("run-1");
+
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ issueId: "LIN-1", error: "related-context service down" }),
+      "Failed to fetch related Linear context; proceeding without it",
+    );
+  });
+});
+
+describe("OrchestratorService.updateSkillMetrics -- remaining branches", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("defaults to an empty skill-id list when an injection event's payload has no skillIds", async () => {
+    const agentSkillRepo = {
+      incrementSuccess: vi.fn(),
+      incrementFailure: vi.fn(),
+      archiveIfLowUtility: vi.fn(),
+    };
+    const { deps, runRepo, eventRepo } = buildDeps({ agentSkillRepo });
+    const svc = new OrchestratorService(deps as never);
+
+    runRepo.findById.mockResolvedValue(makeRun({ state: RunState.ReadyForHumanReview }));
+    runRepo.updateState.mockResolvedValue(makeRun({ state: RunState.Done }));
+    eventRepo.findByRunId.mockResolvedValue([
+      {
+        id: "e1",
+        runId: "run-1",
+        eventType: "SKILL_INJECTION",
+        source: "orchestrator",
+        payloadJson: {}, // no skillIds field at all
+        createdAt: new Date(),
+      },
+    ]);
+
+    await svc.approveHumanReview("run-1");
+
+    expect(agentSkillRepo.incrementSuccess).not.toHaveBeenCalled();
+    expect(agentSkillRepo.incrementFailure).not.toHaveBeenCalled();
+  });
+
+  it("stringifies a non-Error value thrown while updating a skill metric", async () => {
+    const agentSkillRepo = {
+      incrementSuccess: vi.fn().mockRejectedValue("db unavailable"),
+      incrementFailure: vi.fn(),
+      archiveIfLowUtility: vi.fn(),
+    };
+    const { deps, runRepo, eventRepo, logger } = buildDeps({ agentSkillRepo });
+    const svc = new OrchestratorService(deps as never);
+
+    runRepo.findById.mockResolvedValue(makeRun({ state: RunState.ReadyForHumanReview }));
+    runRepo.updateState.mockResolvedValue(makeRun({ state: RunState.Done }));
+    eventRepo.findByRunId.mockResolvedValue([
+      {
+        id: "e1",
+        runId: "run-1",
+        eventType: "SKILL_INJECTION",
+        source: "orchestrator",
+        payloadJson: { skillIds: ["skill-x"] },
+        createdAt: new Date(),
+      },
+    ]);
+
+    await svc.approveHumanReview("run-1");
+
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: "run-1", skillId: "skill-x", error: "db unavailable" }),
+      "Failed to update skill metric",
+    );
+  });
+});
