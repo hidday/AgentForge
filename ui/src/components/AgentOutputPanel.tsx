@@ -28,7 +28,7 @@ function ElapsedTimer({ startedAt }: { startedAt: string }) {
   );
 }
 
-function BlockRenderer({ block }: { block: ParsedBlock }) {
+export function BlockRenderer({ block }: { block: ParsedBlock }) {
   const [expanded, setExpanded] = useState(true);
 
   if (block.type === "text") {

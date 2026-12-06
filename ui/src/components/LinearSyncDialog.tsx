@@ -189,6 +189,7 @@ export function LinearSyncDialog({
   useSSE(handleSSE);
 
   async function handleIngest() {
+    /* v8 ignore next: defensive guard — the Start button is disabled whenever selected is empty, so this can't be exercised through the UI. */
     if (selected.size === 0) return;
     const pendingIds = [...selected];
     pendingIdsRef.current = pendingIds;
