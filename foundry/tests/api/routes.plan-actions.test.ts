@@ -96,6 +96,22 @@ describe("POST /api/runs/:id/actions/re-review-plan", () => {
     expect(response.statusCode).toBe(200);
     await new Promise((resolve) => setImmediate(resolve));
   });
+
+  it("returns 400 when orchestrator.runManualReReview throws synchronously", async () => {
+    const { app, mockOrchestrator } = await buildApp();
+    mockOrchestrator.runManualReReview.mockImplementation(() => {
+      throw new Error("synchronous failure");
+    });
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/re-review-plan",
+      payload: {},
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toEqual({ error: "synchronous failure" });
+  });
 });
 
 describe("POST /api/runs/:id/actions/revise-plan", () => {
@@ -148,6 +164,22 @@ describe("POST /api/runs/:id/actions/revise-plan", () => {
 
     expect(response.statusCode).toBe(200);
     await new Promise((resolve) => setImmediate(resolve));
+  });
+
+  it("returns 400 when orchestrator.runManualPlanRevision throws synchronously", async () => {
+    const { app, mockOrchestrator } = await buildApp();
+    mockOrchestrator.runManualPlanRevision.mockImplementation(() => {
+      throw new Error("synchronous revision failure");
+    });
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/revise-plan",
+      payload: {},
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toEqual({ error: "synchronous revision failure" });
   });
 });
 

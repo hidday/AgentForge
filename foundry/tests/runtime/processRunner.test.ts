@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, existsSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
-import { watch } from "node:fs";
+import { watch, createWriteStream } from "node:fs";
+import type { WriteStream } from "node:fs";
 import { ProcessRunner } from "../../src/runtime/processRunner.js";
 import { AgentTimeoutError } from "../../src/utils/errors.js";
 import type { ProcessContext, ProcessResult, ProcessSpawnOptions } from "../../src/runtime/runnerTypes.js";
@@ -12,16 +13,24 @@ import type { ProcessContext, ProcessResult, ProcessSpawnOptions } from "../../s
 vi.mock("node:child_process", () => ({ spawn: vi.fn() }));
 
 // Keep every real fs function (mkdirSync, readFileSync, writeFileSync, readdirSync,
-// existsSync, createWriteStream) intact; only `watch` is replaced so the orphan
-// tail-watcher tests can be driven deterministically instead of relying on real
-// OS file-watch events.
+// existsSync) intact. `watch` is replaced so the orphan tail-watcher tests can be
+// driven deterministically instead of relying on real OS file-watch events, and
+// `createWriteStream` is wrapped (while still delegating to the real one) so tests
+// can grab a handle to the real WriteStream and drive its `error` event.
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
-  return { ...actual, watch: vi.fn() };
+  return {
+    ...actual,
+    watch: vi.fn(),
+    createWriteStream: vi.fn((...args: Parameters<typeof actual.createWriteStream>) =>
+      actual.createWriteStream(...args),
+    ),
+  };
 });
 
 const spawnMock = vi.mocked(spawn);
 const watchMock = vi.mocked(watch);
+const createWriteStreamMock = vi.mocked(createWriteStream);
 
 function makeMockLogger() {
   return { info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() };
@@ -63,6 +72,7 @@ beforeEach(() => {
   spoolDir = mkdtempSync(join(tmpdir(), "foundry-process-runner-"));
   spawnMock.mockReset();
   watchMock.mockReset();
+  createWriteStreamMock.mockClear();
 });
 
 afterEach(async () => {
