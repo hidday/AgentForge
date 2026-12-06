@@ -540,4 +540,345 @@ describe("DistillationAgent gaps", () => {
       expect(capturedPrompt).toContain("**Resolutions**:\n_none_");
     });
   });
+
+  describe("truncation and overflow branches inside the field-aware summarizers", () => {
+    it("truncates over-long summary/testPlan/step fields and renders an empty suffix for <=12 steps with a blank description", async () => {
+      const deps = buildDeps();
+      let capturedPrompt = "";
+      deps.agentRunner.run.mockImplementation(
+        async (_runtime: unknown, opts: { prompt: string }) => {
+          capturedPrompt = opts.prompt;
+          return makeDistillationOutput({ shouldPersist: false, reason: "inspecting" });
+        },
+      );
+
+      const longSummary = "S".repeat(650);
+      const longTestPlan = "T".repeat(450);
+      const longStepDescription = "D".repeat(220);
+
+      const planArtifact = {
+        id: "artifact-plan-long",
+        runId: "run-1",
+        type: "Plan" as const,
+        version: 1,
+        payloadJson: {
+          planVersion: 1,
+          summary: longSummary,
+          requirementsTraceability: "",
+          assumptions: [],
+          openQuestions: [],
+          risks: [],
+          // Exactly 2 steps (<=12), so the steps overflow suffix is "".
+          steps: [
+            { id: "s1", title: "Step one", description: longStepDescription },
+            // Empty description exercises the other side of the per-step ternary.
+            { id: "s2", title: "Step two", description: "" },
+          ],
+          testPlan: longTestPlan,
+          confidence: 0.6,
+        },
+        rawText: "{}",
+        createdAt: new Date(),
+      };
+
+      deps.artifactRepo.findLatestByType.mockImplementation((_runId: string, type: string) => {
+        if (type === "Plan") return Promise.resolve(planArtifact);
+        if (type === "ExecutionReport")
+          return Promise.resolve({
+            id: "artifact-exec",
+            runId: "run-1",
+            type: "ExecutionReport" as const,
+            version: 1,
+            payloadJson: {
+              executionVersion: 1,
+              summary: "ok",
+              filesChanged: [],
+              checks: {
+                lint: { status: "pass", details: "ok" },
+                typecheck: { status: "pass", details: "ok" },
+                tests: { status: "pass", details: "ok" },
+              },
+              notes: [],
+              prDraftCreated: true,
+              score: 0.8,
+              scoreRationale: "fine",
+            },
+            rawText: "{}",
+            createdAt: new Date(),
+          });
+        return Promise.resolve(null);
+      });
+
+      const agent = buildAgent(deps);
+      await agent.run("run-1", makeRun());
+
+      // truncate() actually truncated (ellipsis present, full text absent).
+      expect(capturedPrompt).toContain("…");
+      expect(capturedPrompt).not.toContain(longSummary);
+      expect(capturedPrompt).not.toContain(longTestPlan);
+      expect(capturedPrompt).not.toContain(longStepDescription);
+      // 2 steps <=12: no "…and N more steps" suffix.
+      expect(capturedPrompt).not.toContain("more steps");
+      // Step two's blank description means no " — " separator is appended for it.
+      expect(capturedPrompt).toContain("2. Step two");
+      expect(capturedPrompt).not.toContain("2. Step two —");
+    });
+
+    it("adds an overflow suffix when filesChanged exceeds 40 and renders non-pass check statuses with/without details", async () => {
+      const deps = buildDeps();
+      let capturedPrompt = "";
+      deps.agentRunner.run.mockImplementation(
+        async (_runtime: unknown, opts: { prompt: string }) => {
+          capturedPrompt = opts.prompt;
+          return makeDistillationOutput({ shouldPersist: false, reason: "inspecting" });
+        },
+      );
+
+      const manyFiles = Array.from({ length: 45 }, (_, i) => `src/file-${i}.ts`);
+
+      deps.artifactRepo.findLatestByType.mockImplementation((_runId: string, type: string) => {
+        if (type === "ExecutionReport")
+          return Promise.resolve({
+            id: "artifact-exec-overflow",
+            runId: "run-1",
+            type: "ExecutionReport" as const,
+            version: 1,
+            payloadJson: {
+              executionVersion: 1,
+              summary: "Touched a lot of files.",
+              filesChanged: manyFiles,
+              checks: {
+                lint: { status: "pass", details: "ok" },
+                typecheck: { status: "fail", details: "2 type errors" },
+                // Empty details on a non-pass check exercises the other side
+                // of the "status !== pass && details" guard.
+                tests: { status: "fail", details: "" },
+              },
+              notes: [],
+              prDraftCreated: true,
+              score: 0.4,
+              scoreRationale: "Mixed results.",
+            },
+            rawText: "{}",
+            createdAt: new Date(),
+          });
+        return Promise.resolve(null);
+      });
+
+      const agent = buildAgent(deps);
+      await agent.run("run-1", makeRun());
+
+      expect(capturedPrompt).toContain("**Files Changed** (45)");
+      expect(capturedPrompt).toContain("…and 5 more");
+      expect(capturedPrompt).toContain("typecheck: fail — 2 type errors");
+      // Non-pass check with empty details: status shown, no trailing " — ".
+      expect(capturedPrompt).toContain("tests: fail");
+      expect(capturedPrompt).not.toContain("tests: fail — ");
+    });
+
+    it("adds an overflow suffix in the remediation resolutions list when resolution count exceeds 15", async () => {
+      const deps = buildDeps();
+      let capturedPrompt = "";
+      deps.agentRunner.run.mockImplementation(
+        async (_runtime: unknown, opts: { prompt: string }) => {
+          capturedPrompt = opts.prompt;
+          return makeDistillationOutput({ shouldPersist: false, reason: "inspecting" });
+        },
+      );
+
+      const manyResolutions = Array.from({ length: 17 }, (_, i) => ({
+        findingId: `f${i + 1}`,
+        status: "accepted" as const,
+        action: `Fixed finding ${i + 1}`,
+        rationale: "",
+      }));
+
+      const execPayload = {
+        executionVersion: 1,
+        summary: "ok",
+        filesChanged: [],
+        checks: {
+          lint: { status: "pass", details: "ok" },
+          typecheck: { status: "pass", details: "ok" },
+          tests: { status: "pass", details: "ok" },
+        },
+        notes: [],
+        prDraftCreated: true,
+        score: 0.9,
+        scoreRationale: "all good",
+      };
+
+      deps.artifactRepo.findLatestByType.mockImplementation((_runId: string, type: string) => {
+        if (type === "ExecutionReport")
+          return Promise.resolve({
+            id: "artifact-exec",
+            runId: "run-1",
+            type: "ExecutionReport" as const,
+            version: 1,
+            payloadJson: execPayload,
+            rawText: "{}",
+            createdAt: new Date(),
+          });
+        if (type === "Remediation")
+          return Promise.resolve({
+            id: "artifact-rem-many",
+            runId: "run-1",
+            type: "Remediation" as const,
+            version: 1,
+            payloadJson: {
+              reviewId: "rev-many",
+              readyForHumanReview: true,
+              resolution: manyResolutions,
+              executionReport: execPayload,
+            },
+            rawText: "{}",
+            createdAt: new Date(),
+          });
+        return Promise.resolve(null);
+      });
+
+      const agent = buildAgent(deps);
+      await agent.run("run-1", makeRun());
+
+      expect(capturedPrompt).toContain("Fixed finding 1");
+      expect(capturedPrompt).toContain("…and 2 more");
+      // Empty rationale: no "*why*" line appended for these resolutions.
+      expect(capturedPrompt).not.toContain("*why*");
+    });
+  });
+
+  describe("schema-validation-failure fallbacks for malformed artifacts", () => {
+    it("falls back to truncated raw JSON when the Plan/ExecutionReport/Remediation artifact payload fails its schema", async () => {
+      const deps = buildDeps();
+      let capturedPrompt = "";
+      deps.agentRunner.run.mockImplementation(
+        async (_runtime: unknown, opts: { prompt: string }) => {
+          capturedPrompt = opts.prompt;
+          return makeDistillationOutput({ shouldPersist: false, reason: "inspecting" });
+        },
+      );
+
+      const malformedPlan = { notAPlan: "oh no, wrong shape" };
+      const malformedExecution = { notAnExecutionReport: true };
+      const malformedRemediation = { notARemediation: 123 };
+
+      deps.artifactRepo.findLatestByType.mockImplementation((_runId: string, type: string) => {
+        if (type === "Plan")
+          return Promise.resolve({
+            id: "artifact-plan-bad",
+            runId: "run-1",
+            type: "Plan" as const,
+            version: 1,
+            payloadJson: malformedPlan,
+            rawText: "{}",
+            createdAt: new Date(),
+          });
+        if (type === "ExecutionReport")
+          return Promise.resolve({
+            id: "artifact-exec-bad",
+            runId: "run-1",
+            type: "ExecutionReport" as const,
+            version: 1,
+            payloadJson: malformedExecution,
+            rawText: "{}",
+            createdAt: new Date(),
+          });
+        if (type === "Remediation")
+          return Promise.resolve({
+            id: "artifact-rem-bad",
+            runId: "run-1",
+            type: "Remediation" as const,
+            version: 1,
+            payloadJson: malformedRemediation,
+            rawText: "{}",
+            createdAt: new Date(),
+          });
+        return Promise.resolve(null);
+      });
+
+      const agent = buildAgent(deps);
+      await agent.run("run-1", makeRun());
+
+      expect(capturedPrompt).toContain("oh no, wrong shape");
+      expect(capturedPrompt).toContain("notAnExecutionReport");
+      expect(capturedPrompt).toContain("## Remediation Summary");
+      expect(capturedPrompt).toContain("notARemediation");
+    });
+  });
+
+  describe("nullish-coalescing defaults for run/skill fields", () => {
+    it("falls back to empty strings for a null linearIssueTitle and uses the real description when it is present", async () => {
+      const deps = buildDeps();
+      let capturedPrompt = "";
+      deps.agentRunner.run.mockImplementation(
+        async (_runtime: unknown, opts: { prompt: string }) => {
+          capturedPrompt = opts.prompt;
+          return makeDistillationOutput({ shouldPersist: false, reason: "inspecting" });
+        },
+      );
+
+      const run = {
+        ...makeRun(),
+        linearIssueTitle: null,
+        linearIssueDescription: "A detailed description used in the task query.",
+      } as unknown as Run;
+
+      const agent = buildAgent(deps);
+      await expect(agent.run("run-1", run)).resolves.toBeUndefined();
+
+      // "Task Category Hint" falls back to an empty string when
+      // linearIssueTitle is null, instead of rendering "null" literally.
+      expect(capturedPrompt).toContain("**Task Category Hint**: \n");
+      expect(capturedPrompt).not.toContain("**Task Category Hint**: null");
+    });
+
+    it("falls back to the skill's taskCategory in the existing-skills summary when the skill has no name", async () => {
+      const deps = buildDeps();
+      let capturedPrompt = "";
+      deps.agentRunner.run.mockImplementation(
+        async (_runtime: unknown, opts: { prompt: string }) => {
+          capturedPrompt = opts.prompt;
+          return makeDistillationOutput({ shouldPersist: false, reason: "inspecting" });
+        },
+      );
+      // Built directly (not via makeSkill) because makeSkill's own
+      // `name: overrides.name ?? "auth-middleware"` default would otherwise
+      // treat an explicit `null` as "not provided" and mask the branch
+      // under test.
+      deps.agentSkillRepo.findActiveByRepo.mockResolvedValue([
+        {
+          ...makeSkill({ id: "skill-no-name" }),
+          name: null,
+          taskCategory: "caching strategy",
+          skillMarkdown: "Cache invalidation is the hard part.",
+        },
+      ]);
+
+      const agent = buildAgent(deps);
+      await agent.run("run-1", makeRun());
+
+      expect(capturedPrompt).toContain("[caching strategy] caching strategy:");
+      expect(capturedPrompt).not.toContain("[null]");
+    });
+  });
+
+  describe("non-Error rejection from the agent runner", () => {
+    it("stringifies a non-Error rejection value in the warning log instead of reading .message", async () => {
+      const deps = buildDeps();
+      deps.agentRunner.run.mockRejectedValue({ code: 123 });
+
+      const agent = buildAgent(deps);
+      await agent.run("run-1", makeRun());
+
+      expect(deps.logger.warn).toHaveBeenCalledWith(
+        expect.objectContaining({ runId: "run-1", error: "[object Object]" }),
+        "Distillation LLM call failed or parse error",
+      );
+      expect(deps.eventRepo.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          payloadJson: expect.objectContaining({ reason: "parse_error" }),
+        }),
+      );
+    });
+  });
 });
