@@ -148,4 +148,20 @@ describe("POST /api/runs/:id/actions/retry", () => {
     expect(response.statusCode).toBe(200);
     await new Promise((resolve) => setImmediate(resolve));
   });
+
+  it("does not fail the HTTP response when the background retry method rejects with a non-Error value", async () => {
+    const run = makeRun(RunState.Todo);
+    const { app, mockRunRepo, mockOrchestrator } = await buildApp();
+    mockRunRepo.findById.mockResolvedValue(run);
+    // eslint-disable-next-line prefer-promise-reject-errors
+    mockOrchestrator.retryRun.mockRejectedValue("non-error retry failure");
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/retry",
+    });
+
+    expect(response.statusCode).toBe(200);
+    await new Promise((resolve) => setImmediate(resolve));
+  });
 });

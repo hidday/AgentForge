@@ -107,6 +107,22 @@ describe("POST /api/runs/:id/actions/pause", () => {
     expect(response.statusCode).toBe(400);
     expect(response.json()).toEqual({ error: "Cannot pause a finished run" });
   });
+
+  it("returns 400 with a stringified message when handleCommand rejects with a non-Error value", async () => {
+    const run = makeRun();
+    const { app, mockRunRepo, mockOrchestrator } = await buildApp();
+    mockRunRepo.findById.mockResolvedValue(run);
+    // eslint-disable-next-line prefer-promise-reject-errors
+    mockOrchestrator.handleCommand.mockRejectedValue("pause failed for a non-Error reason");
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/pause",
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toEqual({ error: "pause failed for a non-Error reason" });
+  });
 });
 
 describe("POST /api/runs/:id/actions/resume", () => {
@@ -155,5 +171,21 @@ describe("POST /api/runs/:id/actions/resume", () => {
 
     expect(response.statusCode).toBe(400);
     expect(response.json()).toEqual({ error: "Run is not paused" });
+  });
+
+  it("returns 400 with a stringified message when handleCommand rejects with a non-Error value", async () => {
+    const run = makeRun();
+    const { app, mockRunRepo, mockOrchestrator } = await buildApp();
+    mockRunRepo.findById.mockResolvedValue(run);
+    // eslint-disable-next-line prefer-promise-reject-errors
+    mockOrchestrator.handleCommand.mockRejectedValue("resume failed for a non-Error reason");
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/resume",
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toEqual({ error: "resume failed for a non-Error reason" });
   });
 });

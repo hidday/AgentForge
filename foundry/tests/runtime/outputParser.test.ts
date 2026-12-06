@@ -108,6 +108,26 @@ describe("OutputParser.parseJson", () => {
     }
   });
 
+  it("falls back to String(err) when JSON.parse throws a non-Error value", () => {
+    const parseSpy = vi.spyOn(JSON, "parse").mockImplementation(() => {
+      // eslint-disable-next-line @typescript-eslint/no-throw-literal
+      throw "a plain string failure";
+    });
+
+    try {
+      expect(() => parser.parseJson("irrelevant")).toThrow(OutputParseError);
+      try {
+        parser.parseJson("irrelevant");
+        expect.unreachable();
+      } catch (err) {
+        const parseErr = err as OutputParseError;
+        expect(parseErr.message).toBe("Failed to parse JSON: a plain string failure");
+      }
+    } finally {
+      parseSpy.mockRestore();
+    }
+  });
+
   it("truncates the rawOutput head to the first 500 chars on a long invalid block", () => {
     const block = "{" + "x".repeat(900);
 

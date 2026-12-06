@@ -78,6 +78,17 @@ describe("GET /api/linear/pending", () => {
     expect(response.statusCode).toBe(500);
     expect(response.json()).toEqual({ error: "Linear API unreachable" });
   });
+
+  it("returns 500 with a stringified message when discoverPendingIssues rejects with a non-Error value", async () => {
+    const { app, mockLinearPollService } = await buildApp();
+    // eslint-disable-next-line prefer-promise-reject-errors
+    mockLinearPollService!.discoverPendingIssues.mockRejectedValue("linear outage");
+
+    const response = await app.inject({ method: "GET", url: "/api/linear/pending" });
+
+    expect(response.statusCode).toBe(500);
+    expect(response.json()).toEqual({ error: "linear outage" });
+  });
 });
 
 describe("POST /api/linear/ingest", () => {
@@ -164,5 +175,20 @@ describe("POST /api/linear/ingest", () => {
 
     expect(response.statusCode).toBe(500);
     expect(response.json()).toEqual({ error: "DB write failed" });
+  });
+
+  it("returns 500 with a stringified message when startRunsForIssues rejects with a non-Error value", async () => {
+    const { app, mockLinearPollService } = await buildApp();
+    // eslint-disable-next-line prefer-promise-reject-errors
+    mockLinearPollService!.startRunsForIssues.mockRejectedValue("ingest outage");
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/linear/ingest",
+      payload: { issueIds: ["LIN-1"] },
+    });
+
+    expect(response.statusCode).toBe(500);
+    expect(response.json()).toEqual({ error: "ingest outage" });
   });
 });

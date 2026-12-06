@@ -97,6 +97,20 @@ describe("ProcessRunner construction", () => {
     new ProcessRunner("real", logger as never, undefined, spoolDir);
     expect(existsSync(spoolDir)).toBe(true);
   });
+
+  it("defaults the spool directory to .foundry/processes under the cwd when none is given", () => {
+    const logger = makeMockLogger();
+    const fakeCwd = mkdtempSync(join(tmpdir(), "foundry-cwd-"));
+    const originalCwd = process.cwd();
+    process.chdir(fakeCwd);
+    try {
+      new ProcessRunner("real", logger as never);
+      expect(existsSync(join(fakeCwd, ".foundry", "processes"))).toBe(true);
+    } finally {
+      process.chdir(originalCwd);
+      rmSync(fakeCwd, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("ProcessRunner.execute — mock mode", () => {
@@ -458,6 +472,77 @@ describe("ProcessRunner.execute — process tracking (context provided)", () => 
     );
   });
 
+  it("logs a warning (and does not crash) when the per-process log stream emits an error", async () => {
+    const logger = makeMockLogger();
+    const emitter = makeMockEmitter();
+    const runner = new ProcessRunner("real", logger as never, emitter as never, spoolDir);
+    spawnMock.mockImplementation(() => new FakeChildProcess() as never);
+
+    const context: ProcessContext = { runId: "run-stream-err", stage: "executor", runtime: "codex" };
+    const promise = runner.execute(baseOptions({ context }));
+    const child = spawnMock.mock.results[0]!.value as FakeChildProcess;
+    const [{ id: processId }] = runner.getActiveProcesses();
+
+    const logStream = createWriteStreamMock.mock.results[0]!.value as WriteStream;
+    logStream.emit("error", new Error("disk full"));
+
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ processId, error: "disk full" }),
+      "Failed to write to process log file",
+    );
+
+    child.emit("close", 0);
+    await promise;
+  });
+
+  it("falls back to String(err) when the per-process log stream emits a non-Error value", async () => {
+    const logger = makeMockLogger();
+    const emitter = makeMockEmitter();
+    const runner = new ProcessRunner("real", logger as never, emitter as never, spoolDir);
+    spawnMock.mockImplementation(() => new FakeChildProcess() as never);
+
+    const context: ProcessContext = { runId: "run-stream-err-2", stage: "executor", runtime: "codex" };
+    const promise = runner.execute(baseOptions({ context }));
+    const child = spawnMock.mock.results[0]!.value as FakeChildProcess;
+    const [{ id: processId }] = runner.getActiveProcesses();
+
+    const logStream = createWriteStreamMock.mock.results[0]!.value as WriteStream;
+    logStream.emit("error", "a plain string failure");
+
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ processId, error: "a plain string failure" }),
+      "Failed to write to process log file",
+    );
+
+    child.emit("close", 0);
+    await promise;
+  });
+
+  it("does not track and skips manifest/entry creation when the spawned child has no pid", async () => {
+    const logger = makeMockLogger();
+    const emitter = makeMockEmitter();
+    const runner = new ProcessRunner("real", logger as never, emitter as never, spoolDir);
+    const child = new FakeChildProcess();
+    // @ts-expect-error -- simulating a child_process that never got a pid assigned.
+    child.pid = undefined;
+    spawnMock.mockImplementation(() => child as never);
+
+    const context: ProcessContext = { runId: "run-no-pid", stage: "executor", runtime: "codex" };
+    const promise = runner.execute(baseOptions({ context }));
+
+    // No entry/manifest is created because `child.pid` is falsy.
+    expect(runner.getActiveProcesses()).toHaveLength(0);
+    expect(emitter.emitProcessStarted).not.toHaveBeenCalled();
+
+    child.emit("close", 0);
+    const result = await promise;
+
+    expect(result.exitCode).toBe(0);
+    // cleanupProcess(processId, ...) is still invoked (processId was generated
+    // from `context`), but finds no tracked entry and returns early.
+    expect(emitter.emitProcessCompleted).not.toHaveBeenCalled();
+  });
+
   it("silently tolerates a manifest file that disappears before cleanup runs", async () => {
     const logger = makeMockLogger();
     const emitter = makeMockEmitter();
@@ -745,6 +830,155 @@ describe("ProcessRunner.rehydrateOrphans", () => {
     expect(capturedWatchCallback).toBeTypeOf("function");
   });
 
+  it("logs a warning (and does not crash) when a rehydrated orphan's log stream emits an error", () => {
+    const logger = makeMockLogger();
+    vi.spyOn(process, "kill").mockImplementation(() => true);
+    watchMock.mockImplementation(() => ({ close: vi.fn() }) as never);
+
+    const runner = new ProcessRunner("real", logger as never, undefined, spoolDir);
+    const logPath = join(spoolDir, "stream-err-orphan.log");
+    writeFileSync(logPath, "data");
+    writeFileSync(
+      join(spoolDir, "stream-err-orphan.json"),
+      JSON.stringify({
+        id: "stream-err-orphan",
+        pid: 558,
+        command: "x",
+        args: [],
+        runId: "r",
+        stage: "s",
+        runtime: "codex",
+        startedAt: new Date().toISOString(),
+        logFile: logPath,
+      }),
+    );
+
+    runner.rehydrateOrphans();
+
+    const logStream = createWriteStreamMock.mock.results[0]!.value as WriteStream;
+    logStream.emit("error", new Error("EACCES"));
+
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ processId: "stream-err-orphan", error: "EACCES" }),
+      "Failed to write to orphaned process log file",
+    );
+  });
+
+  it("falls back to String(err) when a rehydrated orphan's log stream emits a non-Error value", () => {
+    const logger = makeMockLogger();
+    vi.spyOn(process, "kill").mockImplementation(() => true);
+    watchMock.mockImplementation(() => ({ close: vi.fn() }) as never);
+
+    const runner = new ProcessRunner("real", logger as never, undefined, spoolDir);
+    const logPath = join(spoolDir, "stream-err-orphan-2.log");
+    writeFileSync(logPath, "data");
+    writeFileSync(
+      join(spoolDir, "stream-err-orphan-2.json"),
+      JSON.stringify({
+        id: "stream-err-orphan-2",
+        pid: 560,
+        command: "x",
+        args: [],
+        runId: "r",
+        stage: "s",
+        runtime: "codex",
+        startedAt: new Date().toISOString(),
+        logFile: logPath,
+      }),
+    );
+
+    runner.rehydrateOrphans();
+
+    const logStream = createWriteStreamMock.mock.results[0]!.value as WriteStream;
+    logStream.emit("error", "not-an-error-instance");
+
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ processId: "stream-err-orphan-2", error: "not-an-error-instance" }),
+      "Failed to write to orphaned process log file",
+    );
+  });
+
+  it("falls back to String(err) in the 'Failed to process manifest' log when a non-Error is thrown", () => {
+    const logger = makeMockLogger();
+    const runner = new ProcessRunner("real", logger as never, undefined, spoolDir);
+
+    writeFileSync(
+      join(spoolDir, "weird-throw.json"),
+      JSON.stringify({
+        id: "weird-throw",
+        pid: 1,
+        command: "x",
+        args: [],
+        runId: "r",
+        stage: "s",
+        runtime: "codex",
+        startedAt: new Date().toISOString(),
+        logFile: join(spoolDir, "weird-throw.log"),
+      }),
+    );
+
+    const parseSpy = vi.spyOn(JSON, "parse").mockImplementation(() => {
+      // eslint-disable-next-line @typescript-eslint/no-throw-literal
+      throw "plain-string-throw";
+    });
+
+    try {
+      runner.rehydrateOrphans();
+    } finally {
+      parseSpy.mockRestore();
+    }
+
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ file: "weird-throw.json", error: "plain-string-throw" }),
+      "Failed to process manifest",
+    );
+  });
+
+  it("returns early from finalizeOrphan (no double-emit) when it runs twice for the same processId", async () => {
+    // Simulates calling rehydrateOrphans() twice for the same still-alive orphan:
+    // two independent watchers/poll-intervals end up tracking the same processId,
+    // and when the process dies both race to finalize it.
+    vi.useFakeTimers();
+    const logger = makeMockLogger();
+    const emitter = makeMockEmitter();
+    let alive = true;
+    vi.spyOn(process, "kill").mockImplementation(() => {
+      if (!alive) throw new Error("ESRCH");
+      return true;
+    });
+    watchMock.mockImplementation(() => ({ close: vi.fn() }) as never);
+
+    const runner = new ProcessRunner("real", logger as never, emitter as never, spoolDir);
+    const logPath = join(spoolDir, "double-rehydrate.log");
+    writeFileSync(logPath, "data");
+    writeFileSync(
+      join(spoolDir, "double-rehydrate.json"),
+      JSON.stringify({
+        id: "double-rehydrate",
+        pid: 561,
+        command: "x",
+        args: [],
+        runId: "run-double",
+        stage: "executor",
+        runtime: "codex",
+        startedAt: new Date().toISOString(),
+        logFile: logPath,
+      }),
+    );
+
+    runner.rehydrateOrphans();
+    runner.rehydrateOrphans();
+    expect(runner.getActiveProcesses()).toHaveLength(1);
+
+    alive = false;
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(runner.getActiveProcesses()).toHaveLength(0);
+    // Only the first of the two races actually finalizes; the second finds no
+    // entry left and returns without emitting again.
+    expect(emitter.emitProcessCompleted).toHaveBeenCalledTimes(1);
+  });
+
   it("appends new log content to the rolling buffer when the watcher callback fires", () => {
     const logger = makeMockLogger();
     const emitter = makeMockEmitter();
@@ -783,8 +1017,9 @@ describe("ProcessRunner.rehydrateOrphans", () => {
     expect(emitter.emitProcessOutput).toHaveBeenCalledWith("run-tail", "tailed", "NEW_CHUNK");
   });
 
-  it("closes the watcher and does nothing when its callback fires after the entry is gone", () => {
+  it("does nothing (buffer unchanged) when the watcher fires but content hasn't grown", () => {
     const logger = makeMockLogger();
+    const emitter = makeMockEmitter();
     vi.spyOn(process, "kill").mockImplementation(() => true);
     let capturedWatchCallback: (() => void) | undefined;
     const fakeWatcher = { close: vi.fn() };
@@ -793,7 +1028,7 @@ describe("ProcessRunner.rehydrateOrphans", () => {
       return fakeWatcher as never;
     });
 
-    const runner = new ProcessRunner("real", logger as never, undefined, spoolDir);
+    const runner = new ProcessRunner("real", logger as never, emitter as never, spoolDir);
     const logPath = join(spoolDir, "vanished.log");
     writeFileSync(logPath, "data");
     writeFileSync(
@@ -814,14 +1049,101 @@ describe("ProcessRunner.rehydrateOrphans", () => {
     runner.rehydrateOrphans();
     expect(capturedWatchCallback).toBeTypeOf("function");
 
-    // Manually finalize the orphan by driving a normal real-mode run through
-    // the same processId isn't possible here, so instead we directly remove
-    // it from tracking the only way available externally: a dead-pid rescan
-    // would require a second manifest file. Simplest deterministic check:
-    // nothing to remove yet, so the callback should still find the entry.
-    writeFileSync(logPath, "data-more");
+    // Fires without the file having grown: content.length > lastSize is false,
+    // so nothing should be appended or emitted, and the watcher stays open.
     capturedWatchCallback!();
+    expect(emitter.emitProcessOutput).not.toHaveBeenCalled();
     expect(fakeWatcher.close).not.toHaveBeenCalled();
+    expect(runner.getProcessOutput("vanished")).toBe("data");
+  });
+
+  it("closes the watcher and does nothing when its callback fires after the entry is gone", async () => {
+    vi.useFakeTimers();
+    const logger = makeMockLogger();
+    const emitter = makeMockEmitter();
+    let alive = true;
+    vi.spyOn(process, "kill").mockImplementation(() => {
+      if (!alive) throw new Error("ESRCH");
+      return true;
+    });
+    let capturedWatchCallback: (() => void) | undefined;
+    const fakeWatcher = { close: vi.fn() };
+    watchMock.mockImplementation((_path, cb) => {
+      capturedWatchCallback = cb as () => void;
+      return fakeWatcher as never;
+    });
+
+    const runner = new ProcessRunner("real", logger as never, emitter as never, spoolDir);
+    const logPath = join(spoolDir, "gone-entry.log");
+    writeFileSync(logPath, "data");
+    writeFileSync(
+      join(spoolDir, "gone-entry.json"),
+      JSON.stringify({
+        id: "gone-entry",
+        pid: 556,
+        command: "x",
+        args: [],
+        runId: "r",
+        stage: "s",
+        runtime: "codex",
+        startedAt: new Date().toISOString(),
+        logFile: logPath,
+      }),
+    );
+
+    runner.rehydrateOrphans();
+    expect(capturedWatchCallback).toBeTypeOf("function");
+
+    // Drive the liveness poll until the orphan is finalized (entry removed).
+    alive = false;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(runner.getActiveProcesses()).toHaveLength(0);
+    expect(fakeWatcher.close).toHaveBeenCalledTimes(1);
+
+    // The watcher callback itself must also be defensive: if it fires again
+    // after the entry has been removed, it should close the watcher and
+    // return without throwing.
+    capturedWatchCallback!();
+    expect(fakeWatcher.close).toHaveBeenCalledTimes(2);
+  });
+
+  it("swallows a read error from the watcher callback (e.g. the log file briefly disappears)", () => {
+    const logger = makeMockLogger();
+    const emitter = makeMockEmitter();
+    vi.spyOn(process, "kill").mockImplementation(() => true);
+    let capturedWatchCallback: (() => void) | undefined;
+    watchMock.mockImplementation((_path, cb) => {
+      capturedWatchCallback = cb as () => void;
+      return { close: vi.fn() } as never;
+    });
+
+    const runner = new ProcessRunner("real", logger as never, emitter as never, spoolDir);
+    const logPath = join(spoolDir, "flaky-read.log");
+    writeFileSync(logPath, "data");
+    writeFileSync(
+      join(spoolDir, "flaky-read.json"),
+      JSON.stringify({
+        id: "flaky-read",
+        pid: 557,
+        command: "x",
+        args: [],
+        runId: "r",
+        stage: "s",
+        runtime: "codex",
+        startedAt: new Date().toISOString(),
+        logFile: logPath,
+      }),
+    );
+
+    runner.rehydrateOrphans();
+    expect(capturedWatchCallback).toBeTypeOf("function");
+
+    // The log file disappears between the fs.watch event firing and the
+    // callback's own readFileSync call.
+    rmSync(logPath);
+
+    expect(() => capturedWatchCallback!()).not.toThrow();
+    expect(emitter.emitProcessOutput).not.toHaveBeenCalled();
   });
 
   it("detects orphan death via the liveness poll, finalizes it, and emits process:completed", async () => {
@@ -887,6 +1209,59 @@ describe("ProcessRunner.rehydrateOrphans", () => {
     expect(typeof manifest.completedAt).toBe("string");
 
     killSpy.mockRestore();
+  });
+
+  it("still finalizes (and emits process:completed) when the orphan's manifest file is gone by the time it's detected dead", async () => {
+    vi.useFakeTimers();
+    const logger = makeMockLogger();
+    const emitter = makeMockEmitter();
+    let alive = true;
+    vi.spyOn(process, "kill").mockImplementation(() => {
+      if (!alive) throw new Error("ESRCH");
+      return true;
+    });
+    watchMock.mockImplementation(() => ({ close: vi.fn() }) as never);
+
+    const runner = new ProcessRunner("real", logger as never, emitter as never, spoolDir);
+    const logPath = join(spoolDir, "manifest-gone.log");
+    writeFileSync(logPath, "log");
+    const manifestPath = join(spoolDir, "manifest-gone.json");
+    writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        id: "manifest-gone",
+        pid: 559,
+        command: "slow",
+        args: [],
+        runId: "run-manifest-gone",
+        stage: "executor",
+        runtime: "codex",
+        startedAt: new Date().toISOString(),
+        logFile: logPath,
+      }),
+    );
+
+    runner.rehydrateOrphans();
+    expect(runner.getActiveProcesses()).toHaveLength(1);
+
+    // Manifest disappears before the poll detects the process has died.
+    rmSync(manifestPath);
+    alive = false;
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(runner.getActiveProcesses()).toHaveLength(0);
+    expect(emitter.emitProcessCompleted).toHaveBeenCalledWith(
+      "run-manifest-gone",
+      "manifest-gone",
+      "executor",
+      "codex",
+      -1,
+      expect.any(Number),
+    );
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({ processId: "manifest-gone", pid: 559 }),
+      "Orphaned process has exited",
+    );
   });
 
   it("tolerates a missing log file for a live orphan (no rolling-buffer preload)", () => {

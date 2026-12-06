@@ -112,6 +112,38 @@ describe("POST /api/runs/:id/actions/re-review-plan", () => {
     expect(response.statusCode).toBe(400);
     expect(response.json()).toEqual({ error: "synchronous failure" });
   });
+
+  it("returns 400 with a stringified message when runManualReReview throws a non-Error value synchronously", async () => {
+    const { app, mockOrchestrator } = await buildApp();
+    mockOrchestrator.runManualReReview.mockImplementation(() => {
+      // eslint-disable-next-line @typescript-eslint/no-throw-literal
+      throw "non-error throw";
+    });
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/re-review-plan",
+      payload: {},
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toEqual({ error: "non-error throw" });
+  });
+
+  it("does not fail the HTTP response when runManualReReview rejects with a non-Error value", async () => {
+    const { app, mockOrchestrator } = await buildApp();
+    // eslint-disable-next-line prefer-promise-reject-errors
+    mockOrchestrator.runManualReReview.mockRejectedValue("async non-error rejection");
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/re-review-plan",
+      payload: {},
+    });
+
+    expect(response.statusCode).toBe(200);
+    await new Promise((resolve) => setImmediate(resolve));
+  });
 });
 
 describe("POST /api/runs/:id/actions/revise-plan", () => {
@@ -181,6 +213,38 @@ describe("POST /api/runs/:id/actions/revise-plan", () => {
     expect(response.statusCode).toBe(400);
     expect(response.json()).toEqual({ error: "synchronous revision failure" });
   });
+
+  it("returns 400 with a stringified message when runManualPlanRevision throws a non-Error value synchronously", async () => {
+    const { app, mockOrchestrator } = await buildApp();
+    mockOrchestrator.runManualPlanRevision.mockImplementation(() => {
+      // eslint-disable-next-line @typescript-eslint/no-throw-literal
+      throw "non-error revision throw";
+    });
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/revise-plan",
+      payload: {},
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toEqual({ error: "non-error revision throw" });
+  });
+
+  it("does not fail the HTTP response when runManualPlanRevision rejects with a non-Error value", async () => {
+    const { app, mockOrchestrator } = await buildApp();
+    // eslint-disable-next-line prefer-promise-reject-errors
+    mockOrchestrator.runManualPlanRevision.mockRejectedValue("async non-error revision rejection");
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/revise-plan",
+      payload: {},
+    });
+
+    expect(response.statusCode).toBe(200);
+    await new Promise((resolve) => setImmediate(resolve));
+  });
 });
 
 describe("POST /api/runs/:id/actions/approve-review", () => {
@@ -214,5 +278,19 @@ describe("POST /api/runs/:id/actions/approve-review", () => {
 
     expect(response.statusCode).toBe(400);
     expect(response.json()).toEqual({ error: "Not ready for human review" });
+  });
+
+  it("returns 400 with a stringified message when orchestrator rejects with a non-Error value", async () => {
+    const { app, mockOrchestrator } = await buildApp();
+    // eslint-disable-next-line prefer-promise-reject-errors
+    mockOrchestrator.approveHumanReview.mockRejectedValue("review rejected for a non-Error reason");
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/approve-review",
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toEqual({ error: "review rejected for a non-Error reason" });
   });
 });

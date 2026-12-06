@@ -133,4 +133,51 @@ describe("POST /api/runs/:id/actions/approve-plan", () => {
     // Allow the fire-and-forget rejection handler (app.log.error) to run without throwing.
     await new Promise((resolve) => setImmediate(resolve));
   });
+
+  it("does not fail the request when the background runExecution rejects with a non-Error value", async () => {
+    const run = makeRun(RunState.Implementing);
+    const { app, mockOrchestrator } = await buildApp();
+    mockOrchestrator.approvePlan.mockResolvedValue(run);
+    // eslint-disable-next-line prefer-promise-reject-errors
+    mockOrchestrator.runExecution.mockRejectedValue("plain string failure");
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/approve-plan",
+      payload: {},
+    });
+
+    expect(response.statusCode).toBe(200);
+    await new Promise((resolve) => setImmediate(resolve));
+  });
+
+  it("treats a whitespace-only note as no note provided", async () => {
+    const run = makeRun(RunState.Implementing);
+    const { app, mockOrchestrator } = await buildApp();
+    mockOrchestrator.approvePlan.mockResolvedValue(run);
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/approve-plan",
+      payload: { note: "    " },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(mockOrchestrator.approvePlan).toHaveBeenCalledWith("run-1", { note: undefined });
+  });
+
+  it("returns 400 with a stringified message when orchestrator.approvePlan rejects with a non-Error value", async () => {
+    const { app, mockOrchestrator } = await buildApp();
+    // eslint-disable-next-line prefer-promise-reject-errors
+    mockOrchestrator.approvePlan.mockRejectedValue("not an Error instance");
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/approve-plan",
+      payload: {},
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toEqual({ error: "not an Error instance" });
+  });
 });

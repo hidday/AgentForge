@@ -138,4 +138,49 @@ describe("POST /api/runs/:id/chat — working directory fallback", () => {
     expect(res.statusCode).toBe(422);
     expect(mockClaudeCodeRunner.chatRun).not.toHaveBeenCalled();
   });
+
+  it("returns 500 with a stringified error when chatRun rejects with a non-Error value", async () => {
+    const run = makeRun(mkdtempSync(join(tmpdir(), "routes-chat-nonerror-")));
+    const { app, mockRunRepo } = await buildApp();
+    mockRunRepo.findById.mockResolvedValue(run);
+
+    // Rebuild the app with a runner that rejects with a plain string instead of an Error.
+    const mockEmitter = { on: vi.fn(), off: vi.fn(), emitChatReply: vi.fn() };
+    const mockProcessRunner = {
+      getActiveProcesses: vi.fn().mockReturnValue([]),
+      getProcessOutput: vi.fn().mockReturnValue(null),
+    };
+    const mockArtifactRepo = {
+      findByRunId: vi.fn().mockResolvedValue([]),
+      create: vi.fn(),
+    };
+    const mockEventRepo = { findByRunId: vi.fn().mockResolvedValue([]) };
+    const mockOrchestrator = {
+      getRunRepo: () => ({ findById: vi.fn().mockResolvedValue(run), findAll: vi.fn() }),
+      getArtifactRepo: () => mockArtifactRepo,
+      getEventRepo: () => mockEventRepo,
+    };
+    // eslint-disable-next-line prefer-promise-reject-errors
+    const mockClaudeCodeRunner = { chatRun: vi.fn().mockRejectedValue("subprocess exploded") };
+
+    const app2 = Fastify({ logger: false });
+    registerApiRoutes(
+      app2,
+      mockOrchestrator as never,
+      mockEmitter as never,
+      mockProcessRunner as never,
+      undefined,
+      { claudeCodeRunner: mockClaudeCodeRunner as never },
+    );
+    await app2.ready();
+
+    const res = await app2.inject({
+      method: "POST",
+      url: "/api/runs/run-1/chat",
+      payload: { message: "Hello" },
+    });
+
+    expect(res.statusCode).toBe(500);
+    expect(res.json()).toEqual({ error: "Chat request failed" });
+  });
 });
