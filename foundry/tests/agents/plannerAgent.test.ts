@@ -1,6 +1,8 @@
 import { describe, it, expect, vi } from "vitest";
 import { PlannerAgent } from "../../src/agents/plannerAgent.js";
 import type { TaskBundle } from "../../src/schemas/taskBundle.js";
+import type { Plan } from "../../src/schemas/plan.js";
+import type { SkillDocument } from "../../src/domain/types.js";
 
 function makeTaskBundle(): TaskBundle {
   return {
@@ -302,6 +304,219 @@ describe("PlannerAgent.run()", () => {
       expect(prompt).not.toContain("BEGIN BACKGROUND CONTEXT");
       expect(prompt).not.toContain("Background: Related Linear Context");
       expect(prompt).not.toContain("{{relatedContextSection}}");
+    });
+  });
+
+  describe("planReviewFindings injection", () => {
+    it("renders '## AI Plan Review Findings' with the summary and each finding", async () => {
+      const { agent, getPrompt } = buildPlannerAgent();
+      const bundle = makeTaskBundle();
+
+      await agent.run(bundle, "run-1", {
+        planReviewFindings: {
+          summary: "Plan is mostly solid but missing error handling.",
+          findings: [
+            {
+              id: "pf1",
+              severity: "blocker",
+              title: "No rollback plan",
+              details: "Migration step has no rollback strategy.",
+            },
+            {
+              id: "pf2",
+              severity: "nit",
+              title: "Naming could be clearer",
+              details: "Prefer 'fetchUser' over 'getU'.",
+            },
+          ],
+        },
+      });
+
+      const prompt = getPrompt();
+      expect(prompt).toContain("## AI Plan Review Findings (from previous plan)");
+      expect(prompt).toContain(
+        "**Review Summary:** Plan is mostly solid but missing error handling.",
+      );
+      expect(prompt).toContain("- **[blocker] No rollback plan** (pf1): Migration step has no rollback strategy.");
+      expect(prompt).toContain("- **[nit] Naming could be clearer** (pf2): Prefer 'fetchUser' over 'getU'.");
+      expect(prompt).toContain("Incorporate these findings into the revised plan where appropriate.");
+    });
+
+    it("omits the AI Plan Review Findings section when planReviewFindings is not provided", async () => {
+      const { agent, getPrompt } = buildPlannerAgent();
+      const bundle = makeTaskBundle();
+
+      await agent.run(bundle, "run-1");
+
+      const prompt = getPrompt();
+      expect(prompt).not.toContain("## AI Plan Review Findings");
+      expect(prompt).not.toContain("{{planReviewSection}}");
+    });
+  });
+
+  describe("previousPlan injection", () => {
+    function makePreviousPlan(overrides: Partial<Plan> = {}): Plan {
+      return {
+        planVersion: 2,
+        summary: "Previous rejected summary",
+        requirementsTraceability: "",
+        assumptions: ["Assumed Postgres is available"],
+        openQuestions: [
+          { id: "q1", question: "Which auth provider?", requiredForExecution: true },
+          { id: "q2", question: "Optional caching layer?", requiredForExecution: false },
+        ],
+        risks: ["Migration could be slow"],
+        steps: [
+          { id: "s1", title: "Add auth middleware", description: "Wire up JWT validation" },
+          { id: "s2", title: "Write tests", description: "Cover the happy and failure paths" },
+        ],
+        testPlan: "Run the auth test suite",
+        confidence: 0.73,
+        ...overrides,
+      };
+    }
+
+    it("renders the previously rejected plan section with steps, risks, assumptions, and open questions", async () => {
+      const { agent, getPrompt } = buildPlannerAgent();
+      const bundle = makeTaskBundle();
+
+      await agent.run(bundle, "run-1", { previousPlan: makePreviousPlan() });
+
+      const prompt = getPrompt();
+      expect(prompt).toContain("## Previously Rejected Plan (v2)");
+      expect(prompt).toContain("**Summary:** Previous rejected summary");
+      expect(prompt).toContain("**Confidence:** 73%");
+      expect(prompt).toContain("1. **Add auth middleware** (s1): Wire up JWT validation");
+      expect(prompt).toContain("2. **Write tests** (s2): Cover the happy and failure paths");
+      expect(prompt).toContain("**Assumptions:**");
+      expect(prompt).toContain("Assumed Postgres is available");
+      expect(prompt).toContain("**Risks:**");
+      expect(prompt).toContain("Migration could be slow");
+      expect(prompt).toContain("**Open Questions:**");
+      expect(prompt).toContain("[q1] Which auth provider? *(blocks execution)*");
+      expect(prompt).toContain("[q2] Optional caching layer?");
+      expect(prompt).not.toContain("[q2] Optional caching layer? *(blocks execution)*");
+      expect(prompt).toContain("**Test Plan:** Run the auth test suite");
+      expect(prompt).toContain("Use this as the starting point for the new plan");
+    });
+
+    it("omits assumptions/risks/open-questions sub-sections when the previous plan has none", async () => {
+      const { agent, getPrompt } = buildPlannerAgent();
+      const bundle = makeTaskBundle();
+
+      await agent.run(bundle, "run-1", {
+        previousPlan: makePreviousPlan({ assumptions: [], risks: [], openQuestions: [] }),
+      });
+
+      const prompt = getPrompt();
+      expect(prompt).toContain("## Previously Rejected Plan (v2)");
+      expect(prompt).not.toContain("**Assumptions:**");
+      expect(prompt).not.toContain("**Risks:**");
+      expect(prompt).not.toContain("**Open Questions:**");
+    });
+
+    it("omits the previously rejected plan section entirely when no previousPlan is given", async () => {
+      const { agent, getPrompt } = buildPlannerAgent();
+      const bundle = makeTaskBundle();
+
+      await agent.run(bundle, "run-1");
+
+      const prompt = getPrompt();
+      expect(prompt).not.toContain("Previously Rejected Plan");
+      expect(prompt).not.toContain("{{previousPlanSection}}");
+    });
+  });
+
+  describe("priorSkills injection", () => {
+    function makeSkillDoc(overrides: Partial<SkillDocument> = {}): SkillDocument {
+      return {
+        id: "skill-1",
+        repoSlug: "test-repo",
+        name: "auth-middleware",
+        description: "Use when adding JWT auth middleware.",
+        taskCategory: "auth middleware",
+        skillMarkdown: "Always validate the JWT signature before trusting claims.",
+        utilityScore: 0.6,
+        lastUsedAt: new Date("2026-01-01T00:00:00Z"),
+        ...overrides,
+      };
+    }
+
+    it("renders the Prior Skills section with heading and intro when name/description are present", async () => {
+      const { agent, getPrompt } = buildPlannerAgent();
+      const bundle = makeTaskBundle();
+
+      await agent.run(bundle, "run-1", { priorSkills: [makeSkillDoc()] });
+
+      const prompt = getPrompt();
+      expect(prompt).toContain("## Prior Skills from Similar Tasks");
+      expect(prompt).toContain("### auth-middleware (auth middleware)");
+      expect(prompt).toContain("Use when adding JWT auth middleware.");
+      expect(prompt).toContain("Always validate the JWT signature before trusting claims.");
+    });
+
+    it("falls back to taskCategory as the heading and skips the intro when name/description are null", async () => {
+      const { agent, getPrompt } = buildPlannerAgent();
+      const bundle = makeTaskBundle();
+
+      await agent.run(bundle, "run-1", {
+        priorSkills: [
+          makeSkillDoc({
+            name: null,
+            description: null,
+            taskCategory: "database migration",
+            skillMarkdown: "Run migrations inside a transaction.",
+          }),
+        ],
+      });
+
+      const prompt = getPrompt();
+      expect(prompt).toContain("### database migration\n");
+      expect(prompt).not.toContain("### database migration (");
+      expect(prompt).toContain("Run migrations inside a transaction.");
+    });
+
+    it("joins multiple prior skills with a blank line between them", async () => {
+      const { agent, getPrompt } = buildPlannerAgent();
+      const bundle = makeTaskBundle();
+
+      await agent.run(bundle, "run-1", {
+        priorSkills: [
+          makeSkillDoc({ taskCategory: "auth", skillMarkdown: "Skill one body" }),
+          makeSkillDoc({
+            name: null,
+            description: null,
+            taskCategory: "caching",
+            skillMarkdown: "Skill two body",
+          }),
+        ],
+      });
+
+      const prompt = getPrompt();
+      expect(prompt).toContain("Skill one body");
+      expect(prompt).toContain("Skill two body");
+      expect(prompt.indexOf("Skill one body")).toBeLessThan(prompt.indexOf("Skill two body"));
+    });
+
+    it("omits the Prior Skills section when priorSkills is an empty array", async () => {
+      const { agent, getPrompt } = buildPlannerAgent();
+      const bundle = makeTaskBundle();
+
+      await agent.run(bundle, "run-1", { priorSkills: [] });
+
+      const prompt = getPrompt();
+      expect(prompt).not.toContain("## Prior Skills from Similar Tasks");
+    });
+
+    it("omits the Prior Skills section when priorSkills is not provided", async () => {
+      const { agent, getPrompt } = buildPlannerAgent();
+      const bundle = makeTaskBundle();
+
+      await agent.run(bundle, "run-1");
+
+      const prompt = getPrompt();
+      expect(prompt).not.toContain("## Prior Skills from Similar Tasks");
+      expect(prompt).not.toContain("{{priorSkillsSection}}");
     });
   });
 });
