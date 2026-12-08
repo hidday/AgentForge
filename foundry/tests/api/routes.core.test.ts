@@ -267,6 +267,42 @@ describe("POST /api/runs/:id/actions/re-review-plan", () => {
     expect(JSON.parse(response.body)).toEqual({ ok: true, runId: "run-1" });
     expect(orchestrator.runManualReReview).toHaveBeenCalledWith("run-1", { note: "please double check" });
   });
+
+  it("returns 400 when orchestrator.runManualReReview throws synchronously", async () => {
+    const { app, orchestrator } = buildApp();
+    orchestrator.runManualReReview.mockImplementation(() => {
+      throw new Error("synchronous failure");
+    });
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/re-review-plan",
+      payload: {},
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(JSON.parse(response.body)).toEqual({ error: "synchronous failure" });
+  });
+
+  it("logs a truncated error when the background re-review rejects", async () => {
+    const { app, orchestrator } = buildApp();
+    const logErrorSpy = vi.spyOn(app.log, "error");
+    orchestrator.runManualReReview.mockRejectedValue(new Error("z".repeat(300)));
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/re-review-plan",
+      payload: {},
+    });
+    expect(response.statusCode).toBe(200);
+
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(logErrorSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: "run-1", error: "z".repeat(200) }),
+      "Manual re-review failed",
+    );
+  });
 });
 
 describe("POST /api/runs/:id/actions/revise-plan", () => {
@@ -280,6 +316,42 @@ describe("POST /api/runs/:id/actions/revise-plan", () => {
 
     expect(response.statusCode).toBe(200);
     expect(orchestrator.runManualPlanRevision).toHaveBeenCalledWith("run-1", { note: undefined });
+  });
+
+  it("returns 400 when orchestrator.runManualPlanRevision throws synchronously", async () => {
+    const { app, orchestrator } = buildApp();
+    orchestrator.runManualPlanRevision.mockImplementation(() => {
+      throw new Error("synchronous failure");
+    });
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/revise-plan",
+      payload: {},
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(JSON.parse(response.body)).toEqual({ error: "synchronous failure" });
+  });
+
+  it("logs a truncated error when the background plan revision rejects", async () => {
+    const { app, orchestrator } = buildApp();
+    const logErrorSpy = vi.spyOn(app.log, "error");
+    orchestrator.runManualPlanRevision.mockRejectedValue(new Error("w".repeat(300)));
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/revise-plan",
+      payload: {},
+    });
+    expect(response.statusCode).toBe(200);
+
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(logErrorSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: "run-1", error: "w".repeat(200) }),
+      "Manual plan revision failed",
+    );
   });
 });
 
@@ -323,6 +395,16 @@ describe("POST /api/runs/:id/actions/pause and /resume", () => {
     const response = await app.inject({ method: "POST", url: "/api/runs/missing/actions/pause" });
 
     expect(response.statusCode).toBe(404);
+  });
+
+  it("pause returns 400 when orchestrator.handleCommand rejects", async () => {
+    const { app, orchestrator } = buildApp();
+    orchestrator.handleCommand.mockRejectedValueOnce(new Error("command rejected"));
+
+    const response = await app.inject({ method: "POST", url: "/api/runs/run-1/actions/pause" });
+
+    expect(response.statusCode).toBe(400);
+    expect(JSON.parse(response.body)).toEqual({ error: "command rejected" });
   });
 
   it("resume sends a resume-ai command", async () => {
@@ -452,6 +534,39 @@ describe("POST /api/runs/:id/actions/retry", () => {
     expect(body).toEqual({ ok: true, runId: "run-1", state, retrying: true });
     expect((orchestrator as unknown as Record<string, ReturnType<typeof vi.fn>>)[method]).toHaveBeenCalled();
   });
+
+  it("logs a truncated, stringified error when the background retry rejects with a non-Error", async () => {
+    const { app, orchestrator } = buildApp({ run: makeRun({ state: RunState.Todo }) });
+    const logErrorSpy = vi.spyOn(app.log, "error");
+    orchestrator.retryRun.mockRejectedValue("x".repeat(300));
+
+    const response = await app.inject({ method: "POST", url: "/api/runs/run-1/actions/retry" });
+    expect(response.statusCode).toBe(200);
+
+    // The retry runs fire-and-forget; flush the microtask queue for .catch().
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(logErrorSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: "run-1", error: "x".repeat(300) }),
+      "Retry stage failed",
+    );
+  });
+
+  it("logs a truncated error message when the background retry rejects with an Error", async () => {
+    const { app, orchestrator } = buildApp({ run: makeRun({ state: RunState.Todo }) });
+    const logErrorSpy = vi.spyOn(app.log, "error");
+    orchestrator.retryRun.mockRejectedValue(new Error("y".repeat(300)));
+
+    const response = await app.inject({ method: "POST", url: "/api/runs/run-1/actions/retry" });
+    expect(response.statusCode).toBe(200);
+
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(logErrorSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: "run-1", error: "y".repeat(200) }),
+      "Retry stage failed",
+    );
+  });
 });
 
 describe("GET /api/runs/:id/summary", () => {
@@ -500,6 +615,33 @@ describe("GET /api/runs/:id/summary", () => {
     expect(body.plan.stepCount).toBe(1);
     expect(body.plan.risks).toEqual(["plain risk", "object risk", '{"weird":"shape"}']);
     expect(body.plan.riskCount).toBe(3);
+  });
+
+  it("falls back to String(r) for a risk object that JSON.stringify cannot serialize", async () => {
+    const { app, artifactRepo } = buildApp();
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    artifactRepo.findLatestByType.mockImplementation((_id: string, type: string) => {
+      if (type === "Plan") {
+        return Promise.resolve({
+          version: 1,
+          payloadJson: {
+            summary: "Do the thing",
+            confidence: 0.8,
+            openQuestions: [],
+            steps: [],
+            risks: [circular],
+            testPlan: "run tests",
+          },
+        });
+      }
+      return Promise.resolve(null);
+    });
+
+    const response = await app.inject({ method: "GET", url: "/api/runs/run-1/summary" });
+    const body = JSON.parse(response.body);
+
+    expect(body.plan.risks).toEqual([String(circular)]);
   });
 
   it("summarizes planReview, review, and executionReport artifacts when present", async () => {

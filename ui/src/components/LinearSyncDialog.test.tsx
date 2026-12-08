@@ -165,6 +165,141 @@ describe("LinearSyncDialog", () => {
     expect(screen.queryByText(/select all/i)).toBeNull();
   });
 
+  it("shows a generic error message when fetchPendingIssues rejects with a non-Error value", async () => {
+    mockApi.fetchPendingIssues.mockReset();
+    mockApi.fetchPendingIssues.mockRejectedValue("network exploded");
+
+    render(<LinearSyncDialog open={true} onClose={vi.fn()} onIngested={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Failed to fetch issues")).toBeDefined();
+    });
+  });
+
+  it("shows a generic error message when ingestIssues rejects with a non-Error value", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    mockApi.ingestIssues.mockRejectedValue("linear exploded");
+
+    render(<LinearSyncDialog open={true} onClose={vi.fn()} onIngested={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText(issueA.title)).toBeDefined());
+
+    await user.click(screen.getByRole("button", { name: /start 2 runs/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Failed to ingest issues")).toBeDefined();
+    });
+  });
+
+  it("falls back to the 'None' priority label for a priority value outside the known map", () => {
+    mockApi.fetchPendingIssues.mockResolvedValue({
+      issues: [{ ...issueA, priority: 99 }],
+    });
+    render(<LinearSyncDialog open={true} onClose={vi.fn()} onIngested={vi.fn()} />);
+
+    return waitFor(() => {
+      expect(screen.getByText("None")).toBeDefined();
+    });
+  });
+
+  it("does not render a project badge when an issue has no project", async () => {
+    mockApi.fetchPendingIssues.mockResolvedValue({
+      issues: [{ ...issueA, project: undefined }],
+    });
+    render(<LinearSyncDialog open={true} onClose={vi.fn()} onIngested={vi.fn()} />);
+
+    await waitFor(() => expect(screen.getByText(issueA.title)).toBeDefined());
+    // priority label ("High", from issueA's priority: 2) still renders, but no
+    // separate project tag should appear alongside it.
+    expect(screen.getByText("High")).toBeDefined();
+    expect(screen.queryByText("Core Platform")).toBeNull();
+  });
+
+  it("does not call onIngested when every issue was skipped (nothing started)", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const onIngested = vi.fn();
+    const onClose = vi.fn();
+
+    mockApi.ingestIssues.mockResolvedValue({
+      ok: true,
+      started: [],
+      skipped: [issueA.id, issueB.id],
+    });
+
+    render(
+      <LinearSyncDialog open={true} onClose={onClose} onIngested={onIngested} />,
+    );
+    await waitFor(() => expect(screen.getByText(issueA.title)).toBeDefined());
+    await user.click(screen.getByRole("button", { name: /start 2 runs/i }));
+
+    await act(async () => {
+      vi.advanceTimersByTime(700);
+    });
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(onIngested).not.toHaveBeenCalled();
+  });
+
+  it("renders a project badge when an issue has a project", async () => {
+    mockApi.fetchPendingIssues.mockResolvedValue({
+      issues: [{ ...issueA, project: "Core Platform" }],
+    });
+    render(<LinearSyncDialog open={true} onClose={vi.fn()} onIngested={vi.fn()} />);
+
+    await waitFor(() => expect(screen.getByText(issueA.title)).toBeDefined());
+    expect(screen.getByText("Core Platform")).toBeDefined();
+  });
+
+  it("does not schedule a second deferred auto-close timer for a duplicate SSE event within the same cycle", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const onClose = vi.fn();
+    mockApi.ingestIssues.mockReturnValue(new Promise(() => {}));
+
+    render(<LinearSyncDialog open={true} onClose={onClose} onIngested={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText(issueA.title)).toBeDefined());
+    await user.click(screen.getByRole("button", { name: /start 2 runs/i }));
+
+    fireSSE({ type: "run:created", runId: "run-a", issueId: issueA.id });
+    fireSSE({ type: "run:created", runId: "run-b", issueId: issueB.id });
+    const timerCountAfterSchedule = vi.getTimerCount();
+    expect(timerCountAfterSchedule).toBeGreaterThan(0);
+
+    // A duplicate event for an issue already observed must re-enter
+    // maybeAutoClose but hit the "already scheduled" guard rather than
+    // scheduling a second timer.
+    fireSSE({ type: "run:created", runId: "run-a-dup", issueId: issueA.id });
+    expect(vi.getTimerCount()).toBe(timerCountAfterSchedule);
+
+    await act(async () => {
+      vi.advanceTimersByTime(700);
+    });
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  });
+
+  it("clears the pending min-loader-delay timer on unmount without throwing", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    mockApi.ingestIssues.mockReturnValue(new Promise(() => {}));
+
+    const { unmount } = render(
+      <LinearSyncDialog open={true} onClose={vi.fn()} onIngested={vi.fn()} />,
+    );
+    await waitFor(() => expect(screen.getByText(issueA.title)).toBeDefined());
+    await user.click(screen.getByRole("button", { name: /start 2 runs/i }));
+
+    // SSE observes both issues well under MIN_LOADER_MS, scheduling a
+    // deferred retry timer that is still pending when we unmount.
+    fireSSE({ type: "run:created", runId: "run-a", issueId: issueA.id });
+    fireSSE({ type: "run:created", runId: "run-b", issueId: issueB.id });
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+    expect(() => unmount()).not.toThrow();
+
+    // Advancing time after unmount must not throw (no dangling callback
+    // trying to update an unmounted component's refs in a broken way).
+    expect(() => {
+      vi.advanceTimersByTime(2000);
+    }).not.toThrow();
+  });
+
   it("shows an empty state when there are no pending issues", async () => {
     mockApi.fetchPendingIssues.mockResolvedValue({ issues: [] });
     render(<LinearSyncDialog open={true} onClose={vi.fn()} onIngested={vi.fn()} />);

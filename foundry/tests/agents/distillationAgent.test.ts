@@ -622,6 +622,56 @@ describe("DistillationAgent", () => {
       expect(prompt).toContain("## Remediation Summary");
     });
 
+    it("renders _none_ placeholders for empty steps, filesChanged, and resolution lists", async () => {
+      const deps = buildDeps();
+      deps.agentSkillRepo.findActiveByRepo.mockResolvedValue([]);
+      const emptyExecution = {
+        executionVersion: 1,
+        summary: "No-op run.",
+        filesChanged: [],
+        checks: {
+          lint: { status: "pass", details: "ok" },
+          typecheck: { status: "pass", details: "ok" },
+          tests: { status: "pass", details: "ok" },
+        },
+        notes: [],
+        prDraftCreated: false,
+        score: 1,
+        scoreRationale: "Nothing to change.",
+      };
+      withPlanExecutionRemediation(deps, {
+        plan: {
+          planVersion: 1,
+          summary: "A plan with no steps",
+          assumptions: [],
+          openQuestions: [],
+          risks: [],
+          steps: [],
+          testPlan: "N/A",
+          confidence: 0.9,
+        },
+        execution: emptyExecution,
+        remediation: {
+          reviewId: "rev-1",
+          resolution: [],
+          readyForHumanReview: true,
+          executionReport: emptyExecution,
+        },
+      });
+      deps.agentRunner.run.mockResolvedValue(
+        makeDistillationOutput({ shouldPersist: false, reason: "n/a" }),
+      );
+
+      const agent = buildAgent(deps);
+      await agent.run("run-1", makeRun());
+
+      const call = deps.agentRunner.run.mock.calls[0] as [unknown, { prompt: string }, ...unknown[]];
+      const prompt = call[1].prompt;
+      expect(prompt).toContain("**Steps**:\n_none_");
+      expect(prompt).toContain("**Files Changed** (0):\n_none_");
+      expect(prompt).toContain("**Resolutions**:\n_none_");
+    });
+
     it("falls back to truncated JSON when the Plan artifact payload fails schema validation", async () => {
       const deps = buildDeps();
       deps.agentSkillRepo.findActiveByRepo.mockResolvedValue([]);

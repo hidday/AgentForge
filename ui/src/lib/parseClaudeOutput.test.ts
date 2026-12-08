@@ -408,6 +408,35 @@ describe("parseClaudeOutput – partial line noise filtering", () => {
     expect(parseClaudeOutput(fragment)).toEqual([]);
   });
 
+  it("produces no blocks for a line that is valid JSON but not an array or object", () => {
+    expect(parseClaudeOutput("42")).toEqual([]);
+    expect(parseClaudeOutput("true")).toEqual([]);
+  });
+
+  it("produces no blocks for a top-level tool_use_result that is neither a string nor an object", () => {
+    const line = JSON.stringify({ tool_use_result: 123 });
+    expect(parseClaudeOutput(line)).toEqual([]);
+  });
+
+  it("ignores a content_block_start event whose content_block is not a tool_use", () => {
+    const line = JSON.stringify({
+      type: "content_block_start",
+      content_block: { type: "text", text: "not a tool use" },
+    });
+    expect(parseClaudeOutput(line)).toEqual([]);
+  });
+
+  it("ignores content-array entries whose type/shape matches none of text, tool_use, or tool_result", () => {
+    const line = JSON.stringify({
+      content: [
+        { type: "thinking", text: "internal reasoning" },
+        { type: "text" }, // text field missing -> fails the text branch's second clause
+        { type: "tool_use" }, // name field missing -> fails the tool_use branch's second clause
+      ],
+    });
+    expect(parseClaudeOutput(line)).toEqual([]);
+  });
+
   it("keeps genuine non-JSON raw lines", () => {
     const result = parseClaudeOutput("Error: command not found");
     expect(result).toEqual<ParsedBlock[]>([{ type: "raw", content: "Error: command not found" }]);
