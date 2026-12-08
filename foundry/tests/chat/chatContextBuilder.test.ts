@@ -86,6 +86,20 @@ describe("buildChatSystemPrompt", () => {
     expect(result).toContain("Plan summary");
   });
 
+  it("includes plan open questions when present", () => {
+    const planArtifact = makeArtifact({
+      type: "Plan",
+      version: 1,
+      payloadJson: {
+        summary: "Plan summary",
+        openQuestions: [{ id: "q1", question: "Should we migrate the schema?" }],
+      },
+    });
+    const result = buildChatSystemPrompt(makeRun(), [planArtifact]);
+    expect(result).toContain("**Open Questions:**");
+    expect(result).toContain("Should we migrate the schema?");
+  });
+
   it("includes human answers section when HumanAnswers artifact present", () => {
     const artifact = makeArtifact({
       type: "HumanAnswers",
@@ -232,6 +246,72 @@ describe("buildChatSystemPrompt", () => {
     expect(result).not.toContain("x".repeat(4001));
   });
 
+  it("includes plan review findings when PlanReview artifact present", () => {
+    const artifact = makeArtifact({
+      type: "PlanReview",
+      version: 1,
+      payloadJson: {
+        summary: "Plan looks mostly solid.",
+        findings: [
+          { id: "f1", severity: "high", title: "Missing error handling", details: "No catch block" },
+        ],
+      },
+    });
+    const result = buildChatSystemPrompt(makeRun(), [artifact]);
+    expect(result).toContain("## Plan Review Findings");
+    expect(result).toContain("Plan looks mostly solid.");
+    expect(result).toContain("[high] Missing error handling");
+    expect(result).toContain("No catch block");
+  });
+
+  it("omits plan review section when PlanReview artifact has no summary or findings", () => {
+    const artifact = makeArtifact({
+      type: "PlanReview",
+      version: 1,
+      payloadJson: {},
+    });
+    const result = buildChatSystemPrompt(makeRun(), [artifact]);
+    expect(result).not.toContain("## Plan Review Findings");
+  });
+
+  it("omits plan review section when no PlanReview artifact present", () => {
+    const result = buildChatSystemPrompt(makeRun(), []);
+    expect(result).not.toContain("## Plan Review Findings");
+  });
+
+  it("includes code review findings when Review artifact present", () => {
+    const artifact = makeArtifact({
+      type: "Review",
+      version: 1,
+      payloadJson: {
+        summary: "One blocking issue found.",
+        findings: [
+          { id: "r1", severity: "critical", title: "SQL injection risk", details: "Unescaped input" },
+        ],
+      },
+    });
+    const result = buildChatSystemPrompt(makeRun(), [artifact]);
+    expect(result).toContain("## Code Review Findings");
+    expect(result).toContain("One blocking issue found.");
+    expect(result).toContain("[critical] SQL injection risk");
+    expect(result).toContain("Unescaped input");
+  });
+
+  it("omits code review section when Review artifact has no summary or findings", () => {
+    const artifact = makeArtifact({
+      type: "Review",
+      version: 1,
+      payloadJson: {},
+    });
+    const result = buildChatSystemPrompt(makeRun(), [artifact]);
+    expect(result).not.toContain("## Code Review Findings");
+  });
+
+  it("omits code review section when no Review artifact present", () => {
+    const result = buildChatSystemPrompt(makeRun(), []);
+    expect(result).not.toContain("## Code Review Findings");
+  });
+
   it("uses the Plan artifact with the highest version when multiple exist", () => {
     const planV1 = makeArtifact({
       type: "Plan",
@@ -246,5 +326,180 @@ describe("buildChatSystemPrompt", () => {
     const result = buildChatSystemPrompt(makeRun(), [planV1, planV2]);
     expect(result).toContain("New summary");
     expect(result).not.toContain("Old summary");
+  });
+
+  it("keeps the current best artifact when a later one has a lower version", () => {
+    const planV2 = makeArtifact({
+      type: "Plan",
+      version: 2,
+      payloadJson: { summary: "Latest summary" },
+    });
+    const planV1 = makeArtifact({
+      type: "Plan",
+      version: 1,
+      payloadJson: { summary: "Earlier summary" },
+    });
+    const result = buildChatSystemPrompt(makeRun(), [planV2, planV1]);
+    expect(result).toContain("Latest summary");
+    expect(result).not.toContain("Earlier summary");
+  });
+
+  it("shows (none) for a missing branch name and (none) for a missing PR number", () => {
+    const result = buildChatSystemPrompt(
+      makeRun({ branchName: null, prNumber: null }),
+      [],
+    );
+    expect(result).toContain("**Branch:** (none)");
+    expect(result).toContain("**PR Number:** (none)");
+  });
+
+  it("omits the Linear Issue section when title, identifier, and description are all absent", () => {
+    const result = buildChatSystemPrompt(
+      makeRun({
+        linearIssueTitle: null,
+        linearIssueIdentifier: null,
+        linearIssueDescription: null,
+      }),
+      [],
+    );
+    expect(result).not.toContain("## Linear Issue");
+  });
+
+  it("falls back to empty strings for missing step id/title/description", () => {
+    const planArtifact = makeArtifact({
+      type: "Plan",
+      version: 1,
+      payloadJson: {
+        summary: "Plan summary",
+        steps: [{}],
+      },
+    });
+    const result = buildChatSystemPrompt(makeRun(), [planArtifact]);
+    expect(result).toContain("## Current Plan");
+    expect(result).toMatch(/- \*\*\*\* : /);
+  });
+
+  it("stringifies non-string risks, assumptions, and open questions", () => {
+    const planArtifact = makeArtifact({
+      type: "Plan",
+      version: 1,
+      payloadJson: {
+        summary: "Plan summary",
+        risks: [{ severity: "high" }],
+        assumptions: [{ note: "env is prod" }],
+        openQuestions: ["Should we migrate?"],
+      },
+    });
+    const result = buildChatSystemPrompt(makeRun(), [planArtifact]);
+    expect(result).toContain(JSON.stringify({ severity: "high" }));
+    expect(result).toContain(JSON.stringify({ note: "env is prod" }));
+    expect(result).toContain("Should we migrate?");
+  });
+
+  it("falls back to empty strings for missing human-answer fields", () => {
+    const artifact = makeArtifact({
+      type: "HumanAnswers",
+      version: 1,
+      payloadJson: { answers: [{}] },
+    });
+    const result = buildChatSystemPrompt(makeRun(), [artifact]);
+    expect(result).toContain("## Human Answers");
+    expect(result).toContain("- **[]:** ");
+  });
+
+  it("falls back to empty strings for missing researched-answer fields and omits summary line when absent", () => {
+    const artifact = makeArtifact({
+      type: "ResearchedAnswers",
+      version: 1,
+      payloadJson: {
+        answers: [{}],
+      },
+    });
+    const result = buildChatSystemPrompt(makeRun(), [artifact]);
+    expect(result).toContain("## Researched Answers");
+    expect(result).toContain("- **[] ():** ");
+    expect(result).not.toContain("**Summary:**");
+  });
+
+  it("falls back to empty strings for missing plan-review finding fields", () => {
+    const artifact = makeArtifact({
+      type: "PlanReview",
+      version: 1,
+      payloadJson: {
+        summary: "Review summary",
+        findings: [{}],
+      },
+    });
+    const result = buildChatSystemPrompt(makeRun(), [artifact]);
+    expect(result).toContain("## Plan Review Findings");
+    expect(result).toContain("- **[] ** (): ");
+  });
+
+  it("renders a check line without details when details are absent and defaults status to '?' when the check is missing", () => {
+    const artifact = makeArtifact({
+      type: "ExecutionReport",
+      version: 1,
+      payloadJson: {
+        checks: {
+          lint: { status: "pass" },
+        },
+      },
+    });
+    const result = buildChatSystemPrompt(makeRun(), [artifact]);
+    expect(result).toContain("**Lint:** pass");
+    expect(result).not.toContain("**Lint:** pass —");
+    expect(result).toContain("**Typecheck:** ?");
+    expect(result).toContain("**Tests:** ?");
+  });
+
+  it("stringifies non-string filesChanged and notes entries", () => {
+    const artifact = makeArtifact({
+      type: "ExecutionReport",
+      version: 1,
+      payloadJson: {
+        filesChanged: [{ path: "src/foo.ts" }],
+        notes: [{ kind: "warning" }],
+      },
+    });
+    const result = buildChatSystemPrompt(makeRun(), [artifact]);
+    expect(result).toContain(JSON.stringify({ path: "src/foo.ts" }));
+    expect(result).toContain(JSON.stringify({ kind: "warning" }));
+  });
+
+  it("falls back to the artifact's own version when executionVersion is absent", () => {
+    const artifact = makeArtifact({
+      type: "ExecutionReport",
+      version: 3,
+      payloadJson: {
+        summary: "No explicit executionVersion",
+      },
+    });
+    const result = buildChatSystemPrompt(makeRun(), [artifact]);
+    expect(result).toContain("## Execution Report (v3)");
+  });
+
+  it("falls back to empty strings for missing code-review finding fields", () => {
+    const artifact = makeArtifact({
+      type: "Review",
+      version: 1,
+      payloadJson: {
+        summary: "Review summary",
+        findings: [{}],
+      },
+    });
+    const result = buildChatSystemPrompt(makeRun(), [artifact]);
+    expect(result).toContain("## Code Review Findings");
+    expect(result).toContain("- **[] ** (): ");
+  });
+
+  it("falls back to '?' and empty strings for missing rejection-context fields", () => {
+    const artifact = makeArtifact({
+      type: "RejectionContext",
+      version: 1,
+      payloadJson: {},
+    });
+    const result = buildChatSystemPrompt(makeRun(), [artifact]);
+    expect(result).toContain("## Rejection Context(s)");
+    expect(result).toContain("- **Plan v?** (, ): ");
   });
 });

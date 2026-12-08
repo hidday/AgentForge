@@ -280,6 +280,32 @@ describe("DistillationAgent", () => {
         }),
       );
     });
+
+    it("includes a formatted list of existing skills in the LLM prompt when the pool is non-empty", async () => {
+      const deps = buildDeps();
+      // Deliberately unrelated to the "Add auth middleware" task so this
+      // doesn't trip the novelty pre-check gate.
+      deps.agentSkillRepo.findActiveByRepo.mockResolvedValue([
+        makeSkill({
+          id: "skill-db",
+          name: "db-migration-rollback",
+          taskCategory: "database migrations",
+          skillMarkdown: "Always write a down-migration before applying schema changes.",
+        }),
+      ]);
+      deps.agentSkillRepo.countActiveByRepo.mockResolvedValue(1);
+      deps.agentRunner.run.mockResolvedValue(
+        makeDistillationOutput({ shouldPersist: false, reason: "not novel enough" }),
+      );
+
+      const agent = buildAgent(deps);
+      await agent.run("run-1", makeRun());
+
+      const callArgs = deps.agentRunner.run.mock.calls[0] as unknown[];
+      const prompt = (callArgs[1] as { prompt: string }).prompt;
+      expect(prompt).toContain("- [db-migration-rollback] database migrations:");
+      expect(prompt).toContain("Always write a down-migration before applying schema changes.");
+    });
   });
 
   describe("(d) Headroom gate: pool at MAX_SKILLS_PER_REPO, LLM says persist", () => {
@@ -486,6 +512,486 @@ describe("DistillationAgent", () => {
       if (promptArg) {
         expect(promptArg).not.toContain("## Prior Skills from Similar Tasks");
       }
+    });
+  });
+
+  describe("(j) plan/execution/remediation summarization with real artifacts", () => {
+    function withPlanExecutionRemediation(
+      deps: ReturnType<typeof buildDeps>,
+      overrides: { plan?: unknown; remediation?: unknown; execution?: unknown } = {},
+    ) {
+      const executionArtifact = {
+        id: "artifact-exec",
+        runId: "run-1",
+        type: "ExecutionReport" as const,
+        version: 1,
+        payloadJson:
+          overrides.execution ??
+          {
+            executionVersion: 1,
+            summary: "Implemented the feature across many files.",
+            filesChanged: Array.from({ length: 45 }, (_, i) => `src/file${String(i)}.ts`),
+            checks: {
+              lint: { status: "fail", details: "3 lint errors found" },
+              typecheck: { status: "pass", details: "ok" },
+              tests: { status: "pass", details: "ok" },
+            },
+            notes: ["Discovered a footgun with the ORM", "Second note"],
+            prDraftCreated: true,
+            score: 0.6,
+            scoreRationale: "Some checks failed",
+          },
+        rawText: "{}",
+        createdAt: new Date(),
+      };
+
+      const planArtifact = {
+        id: "artifact-plan",
+        runId: "run-1",
+        type: "Plan" as const,
+        version: 1,
+        payloadJson:
+          overrides.plan ??
+          {
+            planVersion: 1,
+            summary: "A plan with many steps",
+            assumptions: ["Assumption A", "Assumption B"],
+            openQuestions: [],
+            risks: ["Risk A", "Risk B"],
+            steps: Array.from({ length: 15 }, (_, i) => ({
+              id: `s${String(i)}`,
+              title: `Step ${String(i)}`,
+              description: `Description ${String(i)}`,
+            })),
+            testPlan: "Run the full suite",
+            confidence: 0.7,
+          },
+        rawText: "{}",
+        createdAt: new Date(),
+      };
+
+      const remediationArtifact = {
+        id: "artifact-rem",
+        runId: "run-1",
+        type: "Remediation" as const,
+        version: 1,
+        payloadJson:
+          overrides.remediation ??
+          {
+            reviewId: "rev-1",
+            resolution: Array.from({ length: 18 }, (_, i) => ({
+              findingId: `f${String(i)}`,
+              status: "accepted" as const,
+              action: `Fixed ${String(i)}`,
+              rationale: `Because ${String(i)}`,
+            })),
+            readyForHumanReview: true,
+            executionReport: executionArtifact.payloadJson,
+          },
+        rawText: "{}",
+        createdAt: new Date(),
+      };
+
+      deps.artifactRepo.findLatestByType.mockImplementation((_runId: string, type: string) => {
+        if (type === "ExecutionReport") return Promise.resolve(executionArtifact);
+        if (type === "Plan") return Promise.resolve(planArtifact);
+        if (type === "Remediation") return Promise.resolve(remediationArtifact);
+        return Promise.resolve(null);
+      });
+
+      return { executionArtifact, planArtifact, remediationArtifact };
+    }
+
+    it("summarizes a plan with >12 steps, files >40, failing checks, and remediation with >15 resolutions in the prompt", async () => {
+      const deps = buildDeps();
+      deps.agentSkillRepo.findActiveByRepo.mockResolvedValue([]);
+      withPlanExecutionRemediation(deps);
+      deps.agentRunner.run.mockResolvedValue(
+        makeDistillationOutput({ shouldPersist: false, reason: "just checking summarization" }),
+      );
+
+      const agent = buildAgent(deps);
+      await agent.run("run-1", makeRun());
+
+      const call = deps.agentRunner.run.mock.calls[0] as [unknown, { prompt: string }, ...unknown[]];
+      const prompt = call[1].prompt;
+
+      expect(prompt).toContain("…and 3 more steps");
+      expect(prompt).toContain("…and 5 more");
+      expect(prompt).toContain("lint: fail — 3 lint errors found");
+      expect(prompt).toContain("## Remediation Summary");
+    });
+
+    it("renders _none_ placeholders for empty steps, filesChanged, and resolution lists", async () => {
+      const deps = buildDeps();
+      deps.agentSkillRepo.findActiveByRepo.mockResolvedValue([]);
+      const emptyExecution = {
+        executionVersion: 1,
+        summary: "No-op run.",
+        filesChanged: [],
+        checks: {
+          lint: { status: "pass", details: "ok" },
+          typecheck: { status: "pass", details: "ok" },
+          tests: { status: "pass", details: "ok" },
+        },
+        notes: [],
+        prDraftCreated: false,
+        score: 1,
+        scoreRationale: "Nothing to change.",
+      };
+      withPlanExecutionRemediation(deps, {
+        plan: {
+          planVersion: 1,
+          summary: "A plan with no steps",
+          assumptions: [],
+          openQuestions: [],
+          risks: [],
+          steps: [],
+          testPlan: "N/A",
+          confidence: 0.9,
+        },
+        execution: emptyExecution,
+        remediation: {
+          reviewId: "rev-1",
+          resolution: [],
+          readyForHumanReview: true,
+          executionReport: emptyExecution,
+        },
+      });
+      deps.agentRunner.run.mockResolvedValue(
+        makeDistillationOutput({ shouldPersist: false, reason: "n/a" }),
+      );
+
+      const agent = buildAgent(deps);
+      await agent.run("run-1", makeRun());
+
+      const call = deps.agentRunner.run.mock.calls[0] as [unknown, { prompt: string }, ...unknown[]];
+      const prompt = call[1].prompt;
+      expect(prompt).toContain("**Steps**:\n_none_");
+      expect(prompt).toContain("**Files Changed** (0):\n_none_");
+      expect(prompt).toContain("**Resolutions**:\n_none_");
+    });
+
+    it("falls back to truncated JSON when the Plan artifact payload fails schema validation", async () => {
+      const deps = buildDeps();
+      deps.agentSkillRepo.findActiveByRepo.mockResolvedValue([]);
+      withPlanExecutionRemediation(deps, { plan: { not: "a valid plan shape" } });
+      deps.agentRunner.run.mockResolvedValue(
+        makeDistillationOutput({ shouldPersist: false, reason: "n/a" }),
+      );
+
+      const agent = buildAgent(deps);
+      await agent.run("run-1", makeRun());
+
+      const call = deps.agentRunner.run.mock.calls[0] as [unknown, { prompt: string }, ...unknown[]];
+      expect(call[1].prompt).toContain('"not":"a valid plan shape"');
+    });
+
+    it("falls back to truncated JSON when the Remediation artifact payload fails schema validation", async () => {
+      const deps = buildDeps();
+      deps.agentSkillRepo.findActiveByRepo.mockResolvedValue([]);
+      withPlanExecutionRemediation(deps, { remediation: { bogus: true } });
+      deps.agentRunner.run.mockResolvedValue(
+        makeDistillationOutput({ shouldPersist: false, reason: "n/a" }),
+      );
+
+      const agent = buildAgent(deps);
+      await agent.run("run-1", makeRun());
+
+      const call = deps.agentRunner.run.mock.calls[0] as [unknown, { prompt: string }, ...unknown[]];
+      expect(call[1].prompt).toContain("## Remediation Summary");
+      expect(call[1].prompt).toContain('"bogus":true');
+    });
+  });
+
+  describe("(k) missing required skill fields after shouldPersist=true", () => {
+    it("emits shouldPersist=false with reason='missing_required_skill_fields' when taskCategory is blank", async () => {
+      const deps = buildDeps();
+      deps.agentSkillRepo.findActiveByRepo.mockResolvedValue([]);
+      deps.agentRunner.run.mockResolvedValue(
+        makeDistillationOutput({
+          shouldPersist: true,
+          reason: "insight",
+          taskCategory: "   ",
+          skillMarkdown: "some markdown",
+        }),
+      );
+
+      const agent = buildAgent(deps);
+      await agent.run("run-1", makeRun());
+
+      expect(deps.agentSkillRepo.create).not.toHaveBeenCalled();
+      expect(deps.agentSkillRepo.displaceAndCreate).not.toHaveBeenCalled();
+      expect(deps.eventRepo.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          payloadJson: expect.objectContaining({
+            shouldPersist: false,
+            reason: "missing_required_skill_fields",
+          }),
+        }),
+      );
+    });
+
+    it("emits shouldPersist=false with reason='missing_required_skill_fields' when skillMarkdown is blank", async () => {
+      const deps = buildDeps();
+      deps.agentSkillRepo.findActiveByRepo.mockResolvedValue([]);
+      deps.agentRunner.run.mockResolvedValue(
+        makeDistillationOutput({
+          shouldPersist: true,
+          reason: "insight",
+          taskCategory: "auth",
+          skillMarkdown: "   ",
+        }),
+      );
+
+      const agent = buildAgent(deps);
+      await agent.run("run-1", makeRun());
+
+      expect(deps.agentSkillRepo.create).not.toHaveBeenCalled();
+      expect(deps.eventRepo.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          payloadJson: expect.objectContaining({ reason: "missing_required_skill_fields" }),
+        }),
+      );
+    });
+
+    it("falls back to a generated description when the LLM's description is whitespace-only", async () => {
+      const deps = buildDeps();
+      deps.agentSkillRepo.findActiveByRepo.mockResolvedValue([]);
+      deps.agentSkillRepo.countActiveByRepo.mockResolvedValue(0);
+      deps.agentRunner.run.mockResolvedValue(
+        makeDistillationOutput({
+          shouldPersist: true,
+          reason: "insight",
+          taskCategory: "auth middleware",
+          skillMarkdown: "Use JWT",
+          description: "   ",
+        }),
+      );
+
+      const agent = buildAgent(deps);
+      await agent.run("run-1", makeRun({ repo: "acme-repo" }));
+
+      expect(deps.agentSkillRepo.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          description: "Use when working on auth middleware in acme-repo.",
+        }),
+      );
+    });
+  });
+
+  describe("(l) remaining branch coverage", () => {
+    it("truncates an over-limit plan summary and leaves a short one untouched, and omits the dash-description for a step with no description", async () => {
+      const deps = buildDeps();
+      deps.agentSkillRepo.findActiveByRepo.mockResolvedValue([]);
+      const longSummary = "x".repeat(700);
+      deps.artifactRepo.findLatestByType.mockImplementation((_runId: string, type: string) => {
+        if (type === "ExecutionReport") {
+          return Promise.resolve({
+            id: "artifact-exec",
+            runId: "run-1",
+            type: "ExecutionReport" as const,
+            version: 1,
+            payloadJson: {
+              executionVersion: 1,
+              summary: "Short summary.",
+              filesChanged: [],
+              checks: {
+                lint: { status: "pass", details: "ok" },
+                typecheck: { status: "pass", details: "ok" },
+                tests: { status: "pass", details: "ok" },
+              },
+              notes: [],
+              prDraftCreated: false,
+              score: 1,
+              scoreRationale: "ok",
+            },
+            rawText: "{}",
+            createdAt: new Date(),
+          });
+        }
+        if (type === "Plan") {
+          return Promise.resolve({
+            id: "artifact-plan",
+            runId: "run-1",
+            type: "Plan" as const,
+            version: 1,
+            payloadJson: {
+              planVersion: 1,
+              summary: longSummary,
+              assumptions: [],
+              openQuestions: [],
+              risks: [],
+              steps: [{ id: "s1", title: "No-description step", description: "" }],
+              testPlan: "Run tests",
+              confidence: 0.5,
+            },
+            rawText: "{}",
+            createdAt: new Date(),
+          });
+        }
+        return Promise.resolve(null);
+      });
+      deps.agentRunner.run.mockResolvedValue(
+        makeDistillationOutput({ shouldPersist: false, reason: "n/a" }),
+      );
+
+      const agent = buildAgent(deps);
+      await agent.run("run-1", makeRun());
+
+      const call = deps.agentRunner.run.mock.calls[0] as [unknown, { prompt: string }, ...unknown[]];
+      const prompt = call[1].prompt;
+      expect(prompt).toContain("…");
+      expect(prompt).not.toContain("x".repeat(601));
+      expect(prompt).toContain("1. No-description step");
+      expect(prompt).not.toContain("No-description step —");
+    });
+
+    it("falls back to truncated JSON when the ExecutionReport artifact payload fails schema validation", async () => {
+      const deps = buildDeps();
+      deps.agentSkillRepo.findActiveByRepo.mockResolvedValue([]);
+      deps.artifactRepo.findLatestByType.mockImplementation((_runId: string, type: string) => {
+        if (type === "ExecutionReport") {
+          return Promise.resolve({
+            id: "artifact-exec",
+            runId: "run-1",
+            type: "ExecutionReport" as const,
+            version: 1,
+            payloadJson: { not: "a valid execution report shape" },
+            rawText: "{}",
+            createdAt: new Date(),
+          });
+        }
+        return Promise.resolve(null);
+      });
+      deps.agentRunner.run.mockResolvedValue(
+        makeDistillationOutput({ shouldPersist: false, reason: "n/a" }),
+      );
+
+      const agent = buildAgent(deps);
+      await agent.run("run-1", makeRun());
+
+      const call = deps.agentRunner.run.mock.calls[0] as [unknown, { prompt: string }, ...unknown[]];
+      expect(call[1].prompt).toContain('"not":"a valid execution report shape"');
+    });
+
+    it("omits the *why* line for a resolution item without a rationale, with a resolution list at or below the 15-item cap", async () => {
+      const deps = buildDeps();
+      deps.agentSkillRepo.findActiveByRepo.mockResolvedValue([]);
+      const executionPayload = {
+        executionVersion: 1,
+        summary: "ok",
+        filesChanged: [],
+        checks: {
+          lint: { status: "pass", details: "ok" },
+          typecheck: { status: "pass", details: "ok" },
+          tests: { status: "pass", details: "ok" },
+        },
+        notes: [],
+        prDraftCreated: false,
+        score: 1,
+        scoreRationale: "ok",
+      };
+      deps.artifactRepo.findLatestByType.mockImplementation((_runId: string, type: string) => {
+        if (type === "ExecutionReport") {
+          return Promise.resolve({
+            id: "artifact-exec",
+            runId: "run-1",
+            type: "ExecutionReport" as const,
+            version: 1,
+            payloadJson: executionPayload,
+            rawText: "{}",
+            createdAt: new Date(),
+          });
+        }
+        if (type === "Remediation") {
+          return Promise.resolve({
+            id: "artifact-rem",
+            runId: "run-1",
+            type: "Remediation" as const,
+            version: 1,
+            payloadJson: {
+              reviewId: "rev-1",
+              resolution: [
+                { findingId: "f1", status: "accepted", action: "Fixed it", rationale: "" },
+              ],
+              readyForHumanReview: true,
+              executionReport: executionPayload,
+            },
+            rawText: "{}",
+            createdAt: new Date(),
+          });
+        }
+        return Promise.resolve(null);
+      });
+      deps.agentRunner.run.mockResolvedValue(
+        makeDistillationOutput({ shouldPersist: false, reason: "n/a" }),
+      );
+
+      const agent = buildAgent(deps);
+      await agent.run("run-1", makeRun());
+
+      const call = deps.agentRunner.run.mock.calls[0] as [unknown, { prompt: string }, ...unknown[]];
+      const prompt = call[1].prompt;
+      expect(prompt).toContain("- [accepted] f1: Fixed it");
+      expect(prompt).not.toContain("*why*");
+      expect(prompt).not.toContain("…and");
+    });
+
+    it("falls back to empty strings for a missing Linear title/description, and to taskCategory for a skill with no name", async () => {
+      const deps = buildDeps();
+      deps.agentSkillRepo.findActiveByRepo.mockResolvedValue([
+        {
+          ...makeSkill({
+            taskCategory: "database migrations",
+            skillMarkdown: "Always write a down-migration before applying schema changes.",
+          }),
+          // makeSkill's own `name: overrides.name ?? "auth-middleware"` default
+          // means passing `name: null` through it is coalesced right back to
+          // "auth-middleware"; override the field directly instead.
+          name: null,
+        },
+      ]);
+      deps.agentRunner.run.mockResolvedValue(
+        makeDistillationOutput({ shouldPersist: false, reason: "n/a" }),
+      );
+
+      const agent = buildAgent(deps);
+      const run = makeRun({
+        linearIssueTitle: null,
+        linearIssueDescription: "Needs a schema migration",
+      } as never);
+      await agent.run("run-1", run);
+
+      const call = deps.agentRunner.run.mock.calls[0] as [unknown, { prompt: string }, ...unknown[]];
+      const prompt = call[1].prompt;
+      expect(prompt).toContain("- [database migrations] database migrations:");
+      expect(prompt).toContain("**Task Category Hint**: \n");
+    });
+
+    it("emits reason='parse_error' when the agent runner throws a non-Error value", async () => {
+      const deps = buildDeps();
+      deps.agentSkillRepo.findActiveByRepo.mockResolvedValue([]);
+      deps.agentRunner.run.mockRejectedValue("a plain string failure, not an Error instance");
+
+      const agent = buildAgent(deps);
+      await agent.run("run-1", makeRun());
+
+      expect(deps.agentSkillRepo.create).not.toHaveBeenCalled();
+      expect(deps.eventRepo.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          payloadJson: expect.objectContaining({
+            shouldPersist: false,
+            reason: "parse_error",
+          }),
+        }),
+      );
+      expect(deps.logger.warn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          error: "a plain string failure, not an Error instance",
+        }),
+        expect.any(String),
+      );
     });
   });
 });

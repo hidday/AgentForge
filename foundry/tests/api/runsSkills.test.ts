@@ -187,6 +187,41 @@ describe("GET /api/runs/:id/skills", () => {
     });
   });
 
+  describe("(j2) Events with missing optional payload fields fall back to defaults", () => {
+    it("defaults skillIds to [] and shouldPersist/reason to their defaults when absent", async () => {
+      const events = [
+        {
+          id: "event-1",
+          runId: "run-1",
+          eventType: "SKILL_INJECTION",
+          source: "orchestrator",
+          payloadJson: {},
+          createdAt: new Date(),
+        },
+        {
+          id: "event-2",
+          runId: "run-1",
+          eventType: "SKILL_DISTILLATION",
+          source: "distillation-agent",
+          payloadJson: {},
+          createdAt: new Date(),
+        },
+      ];
+
+      const { app } = await buildApp({ events });
+
+      const response = await app.inject({ method: "GET", url: "/api/runs/run-1/skills" });
+
+      expect(response.statusCode).toBe(200);
+      const body = response.json() as {
+        injectedSkills: unknown[];
+        distillationDecision: { shouldPersist: boolean; reason: string } | null;
+      };
+      expect(body.injectedSkills).toHaveLength(0);
+      expect(body.distillationDecision).toMatchObject({ shouldPersist: false, reason: "" });
+    });
+  });
+
   describe("(n) Distilled skill: SKILL_DISTILLATION with skillId returns full skill", () => {
     it("returns distilledSkill when event payload includes skillId", async () => {
       const distilled = makeSkill("distilled-skill-1");
