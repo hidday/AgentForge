@@ -39,6 +39,15 @@ describe("RealGitHubClient.verifyRepoAccess", () => {
       /GitHub: cannot access repo "acme\/repo".*404 Not Found/,
     );
   });
+
+  it("stringifies a non-Error rejection instead of reading a message off it", async () => {
+    const get = vi.fn().mockRejectedValue("rate limited");
+    const { client } = makeClient({ repos: { get } });
+
+    await expect(client.verifyRepoAccess("acme/repo")).rejects.toThrow(
+      /GitHub: cannot access repo "acme\/repo".*rate limited/,
+    );
+  });
 });
 
 describe("RealGitHubClient.getDefaultBranch", () => {
@@ -55,6 +64,15 @@ describe("RealGitHubClient.getDefaultBranch", () => {
 
     await expect(client.getDefaultBranch("acme/repo")).rejects.toThrow(
       /GitHub getDefaultBranch failed for "acme\/repo".*boom/,
+    );
+  });
+
+  it("stringifies a non-Error rejection in the wrapped message", async () => {
+    const get = vi.fn().mockRejectedValue({ weird: "shape" });
+    const { client } = makeClient({ repos: { get } });
+
+    await expect(client.getDefaultBranch("acme/repo")).rejects.toThrow(
+      /GitHub getDefaultBranch failed for "acme\/repo".*\[object Object\]/,
     );
   });
 });
@@ -123,6 +141,17 @@ describe("RealGitHubClient.createDraftPR", () => {
 
   it("throws a wrapped error for a 422 field-validation failure (invalid base branch)", async () => {
     const err = Object.assign(new Error('{"code":"invalid","field":"base"}'), { status: 422 });
+    const create = vi.fn().mockRejectedValue(err);
+    const { client, logger } = makeClient({ pulls: { create, list: vi.fn() } });
+
+    await expect(client.createDraftPR("acme/repo", "head", "main", "T", "B")).rejects.toThrow(
+      /GitHub createDraftPR failed/,
+    );
+    expect(logger.error).toHaveBeenCalled();
+  });
+
+  it("stringifies a non-Error 422 rejection when checking for field-validation codes", async () => {
+    const err = { status: 422, toString: () => '{"code":"invalid","field":"base"}' };
     const create = vi.fn().mockRejectedValue(err);
     const { client, logger } = makeClient({ pulls: { create, list: vi.fn() } });
 
@@ -381,6 +410,19 @@ describe("RealGitHubClient.replyToReviewComment", () => {
       "Failed to reply to PR review comment, skipping",
     );
   });
+
+  it("stringifies a non-Error rejection in the logged warning", async () => {
+    const createReplyForReviewComment = vi.fn().mockRejectedValue("comment deleted");
+    const { client, logger } = makeClient({ pulls: { createReplyForReviewComment } });
+
+    await expect(
+      client.replyToReviewComment("acme/repo", 3, 500, "thanks"),
+    ).resolves.toBeUndefined();
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ commentId: 500, error: "comment deleted" }),
+      "Failed to reply to PR review comment, skipping",
+    );
+  });
 });
 
 describe("RealGitHubClient.submitPRReview", () => {
@@ -425,6 +467,16 @@ describe("RealGitHubClient.submitPRReview", () => {
     await expect(client.submitPRReview("acme/repo", 3, "lgtm", "APPROVE")).rejects.toThrow(
       /GitHub submitPRReview failed.*service unavailable/,
     );
+  });
+
+  it("stringifies a non-Error rejection when checking for the own-PR fallback message", async () => {
+    const createReview = vi.fn().mockRejectedValue("service unavailable");
+    const { client } = makeClient({ pulls: { createReview } });
+
+    await expect(client.submitPRReview("acme/repo", 3, "lgtm", "APPROVE")).rejects.toThrow(
+      /GitHub submitPRReview failed.*service unavailable/,
+    );
+    expect(createReview).toHaveBeenCalledTimes(1);
   });
 
   it("does not fall back for the own-PR message when the event is already COMMENT", async () => {

@@ -107,6 +107,17 @@ describe("RealLinearClient.getIssue", () => {
     expect(result.team).toBe("ENG");
     expect(result.labels).toEqual(["bug"]);
   });
+
+  it("defaults labels to an empty array when the labels connection itself is missing", async () => {
+    const logger = makeLogger();
+    const client = new RealLinearClient("key", logger as never);
+    const fake = makeFakeIssue({ id: "i3", labels: () => Promise.resolve(null as never) });
+    injectSdk(client, { issue: vi.fn().mockResolvedValue(fake) });
+
+    const result = await client.getIssue("i3");
+
+    expect(result.labels).toEqual([]);
+  });
 });
 
 describe("RealLinearClient.getRelatedContext -- blocker hydration failure", () => {
@@ -139,6 +150,45 @@ describe("RealLinearClient.getRelatedContext -- blocker hydration failure", () =
     expect(logger.warn).toHaveBeenCalledWith(
       expect.objectContaining({ relationId: "rel-1", focusIssueId: "focus-id" }),
       "Failed to hydrate blocker issue from relation",
+    );
+  });
+
+  it("treats a missing inverseRelations connection as no blockers", async () => {
+    const logger = makeLogger();
+    const client = new RealLinearClient("key", logger as never);
+    const focus = makeFakeIssue({
+      id: "focus-id",
+      inverseRelations: () => Promise.resolve(null as never),
+    });
+    injectSdk(client, { issue: vi.fn().mockResolvedValue(focus) });
+
+    const ctx = await client.getRelatedContext("focus-id");
+
+    expect(ctx.blockers).toEqual([]);
+  });
+
+  it("defaults a related issue's labels and state when they are null", async () => {
+    const logger = makeLogger();
+    const client = new RealLinearClient("key", logger as never);
+    const parentWithNoLabelsOrState = makeFakeIssue({
+      id: "parent-id",
+      labels: () => Promise.resolve(null as never),
+      state: Promise.resolve(null),
+    });
+    const focus = makeFakeIssue({
+      id: "focus-id",
+      parent: Promise.resolve(parentWithNoLabelsOrState),
+    });
+    injectSdk(client, {
+      issue: vi.fn().mockImplementation((id: string) =>
+        Promise.resolve(id === "focus-id" ? focus : parentWithNoLabelsOrState),
+      ),
+    });
+
+    const ctx = await client.getRelatedContext("focus-id");
+
+    expect(ctx.parent).toEqual(
+      expect.objectContaining({ id: "parent-id", labels: [], state: "Unknown" }),
     );
   });
 });
@@ -197,6 +247,32 @@ describe("RealLinearClient.searchIssues", () => {
     const results = await client.searchIssues({ state: "Todo" });
 
     expect(results).toEqual([]);
+  });
+
+  it("defaults description/labels when absent and reports project/cycle present with no team", async () => {
+    const logger = makeLogger();
+    const client = new RealLinearClient("key", logger as never);
+    const issuesFn = vi.fn().mockResolvedValue({
+      nodes: [
+        makeFakeIssue({
+          id: "i2",
+          description: null,
+          labels: () => Promise.resolve(null as never),
+          project: Promise.resolve({ name: "Backend" }),
+          cycle: Promise.resolve({ name: "Sprint 3" }),
+          team: Promise.resolve(null),
+        }),
+      ],
+    });
+    injectSdk(client, { issues: issuesFn });
+
+    const results = await client.searchIssues({ state: "Todo" });
+
+    expect(results[0].description).toBe("");
+    expect(results[0].labels).toEqual([]);
+    expect(results[0].project).toBe("Backend");
+    expect(results[0].cycle).toBe("Sprint 3");
+    expect(results[0].team).toBeUndefined();
   });
 });
 
@@ -274,6 +350,27 @@ describe("RealLinearClient.updateIssueState", () => {
     expect(teamFn).toHaveBeenCalledTimes(1);
     expect(statesFn).toHaveBeenCalledTimes(1);
   });
+
+  it("treats a missing states connection as no known workflow states", async () => {
+    const logger = makeLogger();
+    const client = new RealLinearClient("key", logger as never);
+    const updateIssue = vi.fn();
+    const fake = makeFakeIssue({ id: "i1", team: Promise.resolve({ id: "t1", key: "ENG" }) });
+    const team = { states: vi.fn().mockResolvedValue(null) };
+    injectSdk(client, {
+      issue: vi.fn().mockResolvedValue(fake),
+      team: vi.fn().mockResolvedValue(team),
+      updateIssue,
+    });
+
+    await client.updateIssueState("i1", "Done");
+
+    expect(updateIssue).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ issueId: "i1", stateName: "Done" }),
+      "Could not find workflow state by name",
+    );
+  });
 });
 
 describe("RealLinearClient.addLabel", () => {
@@ -314,6 +411,26 @@ describe("RealLinearClient.addLabel", () => {
 
     expect(createIssueLabel).toHaveBeenCalledWith({ name: "new-label", teamId: "t1" });
     expect(updateIssue).toHaveBeenCalledWith("i1", { labelIds: ["new-label-id"] });
+  });
+
+  it("uses the in-memory label cache on a second addLabel call for the same label name, skipping the SDK lookup", async () => {
+    const logger = makeLogger();
+    const client = new RealLinearClient("key", logger as never);
+    const fake1 = makeFakeIssue({ id: "i1", labelIds: [], team: Promise.resolve({ id: "t1", key: "ENG" }) });
+    const fake2 = makeFakeIssue({ id: "i2", labelIds: [], team: Promise.resolve({ id: "t1", key: "ENG" }) });
+    const issueLabels = vi.fn().mockResolvedValue({ nodes: [{ id: "label-id", name: "bug" }] });
+    const updateIssue = vi.fn().mockResolvedValue({});
+    injectSdk(client, {
+      issue: vi.fn().mockImplementation((id: string) => Promise.resolve(id === "i1" ? fake1 : fake2)),
+      issueLabels,
+      updateIssue,
+    });
+
+    await client.addLabel("i1", "bug");
+    await client.addLabel("i2", "bug");
+
+    expect(issueLabels).toHaveBeenCalledTimes(1);
+    expect(updateIssue).toHaveBeenCalledWith("i2", { labelIds: ["label-id"] });
   });
 
   it("creates a team-less label when the issue has no team", async () => {
@@ -450,6 +567,15 @@ describe("RealLinearClient.listLabels", () => {
     const logger = makeLogger();
     const client = new RealLinearClient("key", logger as never);
     const fake = makeFakeIssue({ id: "i1", labels: () => Promise.resolve({ nodes: [] }) });
+    injectSdk(client, { issue: vi.fn().mockResolvedValue(fake) });
+
+    expect(await client.listLabels("i1")).toEqual([]);
+  });
+
+  it("returns an empty array and caches nothing when the labels connection itself is missing", async () => {
+    const logger = makeLogger();
+    const client = new RealLinearClient("key", logger as never);
+    const fake = makeFakeIssue({ id: "i1", labels: () => Promise.resolve(null as never) });
     injectSdk(client, { issue: vi.fn().mockResolvedValue(fake) });
 
     expect(await client.listLabels("i1")).toEqual([]);
