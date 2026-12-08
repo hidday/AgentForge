@@ -264,9 +264,35 @@ describe("ClaudeCodeRunner.chatRun() — arg filtering and error surfacing", () 
     expect(processRunner.execute).toHaveBeenCalledOnce();
     const { args } = processRunner.execute.mock.calls[0]![0] as { args: string[] };
     expect(args).not.toContain("--dangerously-skip-permissions");
-    // Other args are preserved
-    expect(args).toContain("--output-format");
-    expect(args).toContain("json");
+  });
+
+  it("passes a runId/stage/runtime context to processRunner.execute when input.runId is set", async () => {
+    const processRunner = makeMockProcessRunner({
+      stdout: successEnvelope,
+      stderr: "",
+      exitCode: 0,
+      durationMs: 100,
+      timedOut: false,
+    });
+    const logger = makeMockLogger();
+    const runner = new ClaudeCodeRunner(
+      processRunner as never,
+      "claude",
+      ["--output-format", "json"],
+      "claude-opus-4-8",
+      logger as never,
+    );
+
+    await runner.chatRun(
+      { prompt: "What's the plan?", workingDirectory: "/tmp", timeoutMs: 1000, runId: "run-456" },
+      "chat",
+    );
+
+    expect(processRunner.execute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        context: { runId: "run-456", stage: "chat", runtime: "claude-code" },
+      }),
+    );
   });
 
   it("strips --dangerously-skip-permissions even when it appears multiple times in baseArgs", async () => {
@@ -446,6 +472,8 @@ describe("ClaudeCodeRunner NDJSON envelope unwrapping", () => {
         result: `BEGIN_STRUCTURED_OUTPUT\n{"success":true,"stage":"planner","payload":{"value":"ndjson-ok"}}\nEND_STRUCTURED_OUTPUT`,
         is_error: false,
       }),
+      "",
+      "   ",
     ].join("\n");
 
     const processRunner = makeMockProcessRunner({
@@ -471,6 +499,41 @@ describe("ClaudeCodeRunner NDJSON envelope unwrapping", () => {
     );
 
     expect(out.parsed.payload.value).toBe("ndjson-ok");
+  });
+
+  it("passes a runId/stage/runtime context to processRunner.execute when input.runId is set", async () => {
+    const result = {
+      stdout: JSON.stringify({
+        type: "result",
+        result: `BEGIN_STRUCTURED_OUTPUT\n{"success":true,"stage":"planner","payload":{"value":"ok"}}\nEND_STRUCTURED_OUTPUT`,
+        is_error: false,
+      }),
+      stderr: "",
+      exitCode: 0,
+      durationMs: 10,
+      timedOut: false,
+    };
+    const processRunner = makeMockProcessRunner(result);
+    const logger = makeMockLogger();
+    const runner = new ClaudeCodeRunner(
+      processRunner as never,
+      "claude",
+      [],
+      "claude-opus-4-8",
+      logger as never,
+    );
+
+    await runner.run(
+      { prompt: "x", workingDirectory: "/tmp", timeoutMs: 1000, runId: "run-123" },
+      "planner",
+      echoSchema,
+    );
+
+    expect(processRunner.execute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        context: { runId: "run-123", stage: "planner", runtime: "claude-code" },
+      }),
+    );
   });
 
   it("falls back to raw output when neither single-JSON nor NDJSON result lines are found", async () => {

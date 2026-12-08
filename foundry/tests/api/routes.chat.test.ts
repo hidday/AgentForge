@@ -166,6 +166,39 @@ describe("POST /api/runs/:id/chat", () => {
     expect(res.statusCode).toBe(404);
   });
 
+  it("falls back to the main repo path when the worktree directory is gone", async () => {
+    const run = makeRun();
+    run.workingDirectory = join(workspaceDir, ".worktrees", "run-stale-xyz");
+    const { app, mockRunRepo, mockClaudeCodeRunner } = await buildApp();
+    mockRunRepo.findById.mockResolvedValue(run);
+
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/chat",
+      payload: { message: "Hello" },
+    });
+
+    expect(res.statusCode).toBe(200);
+    const [input] = mockClaudeCodeRunner!.chatRun.mock.calls[0] as [{ workingDirectory: string }];
+    expect(input.workingDirectory).toBe(workspaceDir);
+  });
+
+  it("returns 422 when neither the worktree nor the main repo path exists", async () => {
+    const run = makeRun();
+    run.workingDirectory = join(workspaceDir, "does-not-exist", ".worktrees", "run-stale-xyz");
+    const { app, mockRunRepo } = await buildApp();
+    mockRunRepo.findById.mockResolvedValue(run);
+
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/chat",
+      payload: { message: "Hello" },
+    });
+
+    expect(res.statusCode).toBe(422);
+    expect(JSON.parse(res.body).error).toContain("Working directory not found");
+  });
+
   it("calls claudeCodeRunner.chatRun() with correct arguments", async () => {
     const run = makeRun();
     const { app, mockRunRepo, mockClaudeCodeRunner } = await buildApp();

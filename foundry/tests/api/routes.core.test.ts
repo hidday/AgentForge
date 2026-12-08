@@ -190,6 +190,26 @@ describe("POST /api/runs/:id/actions/approve-plan", () => {
     expect(response.statusCode).toBe(400);
     expect(JSON.parse(response.body)).toEqual({ error: "cannot approve" });
   });
+
+  it("logs a truncated error when the background execution rejects", async () => {
+    const { app, orchestrator } = buildApp();
+    const logErrorSpy = vi.spyOn(app.log, "error");
+    orchestrator.runExecution.mockRejectedValue(new Error("v".repeat(300)));
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/approve-plan",
+      payload: {},
+    });
+    expect(response.statusCode).toBe(200);
+
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(logErrorSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: "run-1", error: "v".repeat(200) }),
+      "Execution failed",
+    );
+  });
 });
 
 describe("POST /api/runs/:id/actions/reject-plan", () => {
@@ -642,6 +662,30 @@ describe("GET /api/runs/:id/summary", () => {
     const body = JSON.parse(response.body);
 
     expect(body.plan.risks).toEqual([String(circular)]);
+  });
+
+  it("defaults openQuestions to [] when absent from the Plan payload", async () => {
+    const { app, artifactRepo } = buildApp();
+    artifactRepo.findLatestByType.mockImplementation((_id: string, type: string) => {
+      if (type === "Plan") {
+        return Promise.resolve({
+          version: 1,
+          payloadJson: {
+            summary: "Do the thing",
+            confidence: 0.8,
+            steps: [],
+            risks: [],
+            testPlan: "run tests",
+          },
+        });
+      }
+      return Promise.resolve(null);
+    });
+
+    const response = await app.inject({ method: "GET", url: "/api/runs/run-1/summary" });
+    const body = JSON.parse(response.body);
+
+    expect(body.plan.openQuestions).toEqual([]);
   });
 
   it("summarizes planReview, review, and executionReport artifacts when present", async () => {
