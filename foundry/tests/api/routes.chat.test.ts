@@ -240,6 +240,41 @@ describe("POST /api/runs/:id/chat", () => {
     expect(body.reply).toBe("Assistant reply");
   });
 
+  it("returns 500 with the Error's message when chatRun rejects with an Error", async () => {
+    const run = makeRun();
+    const { app, mockRunRepo, mockClaudeCodeRunner } = await buildApp({
+      runnerOverride: { chatRun: vi.fn().mockRejectedValue(new Error("model unavailable")) },
+    });
+    mockRunRepo.findById.mockResolvedValue(run);
+
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/chat",
+      payload: { message: "Hello?" },
+    });
+
+    expect(res.statusCode).toBe(500);
+    expect(JSON.parse(res.body)).toEqual({ error: "Chat request failed" });
+    expect(mockClaudeCodeRunner!.chatRun).toHaveBeenCalledOnce();
+  });
+
+  it("returns 500 when chatRun rejects with a non-Error value", async () => {
+    const run = makeRun();
+    const { app, mockRunRepo } = await buildApp({
+      runnerOverride: { chatRun: vi.fn().mockRejectedValue("a plain string failure") },
+    });
+    mockRunRepo.findById.mockResolvedValue(run);
+
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/chat",
+      payload: { message: "Hello?" },
+    });
+
+    expect(res.statusCode).toBe(500);
+    expect(JSON.parse(res.body)).toEqual({ error: "Chat request failed" });
+  });
+
   it("creates two ChatMessage artifacts (user role and assistant role)", async () => {
     const run = makeRun();
     const { app, mockRunRepo, mockArtifactRepo } = await buildApp();

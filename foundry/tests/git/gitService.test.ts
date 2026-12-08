@@ -421,6 +421,15 @@ describe("GitService", () => {
       );
       expect(buildWorktreeDirName("abcdefgh", "")).toBe("run-abcdefgh");
     });
+
+    it("stops appending slug parts once the combined length would exceed the max", () => {
+      expect(
+        buildWorktreeDirName(
+          "abcdefgh",
+          "hidday/pry-99-ab-cd-efghijklmnopqrstuvwxyzabcdef-extra",
+        ),
+      ).toBe("run-abcdefgh-pry-99-ab-cd");
+    });
   });
 
   describe("resolveMainRepoPath", () => {

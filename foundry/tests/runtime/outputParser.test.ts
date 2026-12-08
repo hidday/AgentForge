@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { z } from "zod";
 import { OutputParser } from "../../src/runtime/outputParser.js";
 import { OutputParseError } from "../../src/utils/errors.js";
@@ -63,6 +63,23 @@ describe("OutputParser.parseJson", () => {
       expect(err).toBeInstanceOf(OutputParseError);
       expect((err as Error).message).toContain("Failed to parse JSON");
       expect((err as OutputParseError).rawOutput).toBe("{not valid json");
+    }
+  });
+
+  it("stringifies a non-Error throw from JSON.parse instead of reading a message off it", () => {
+    const parseSpy = vi.spyOn(JSON, "parse").mockImplementation(() => {
+      // eslint-disable-next-line @typescript-eslint/only-throw-error
+      throw "not an Error instance";
+    });
+    try {
+      expect(() => parser.parseJson("{}")).toThrow(OutputParseError);
+      try {
+        parser.parseJson("{}");
+      } catch (err) {
+        expect((err as Error).message).toContain("Failed to parse JSON: not an Error instance");
+      }
+    } finally {
+      parseSpy.mockRestore();
     }
   });
 });

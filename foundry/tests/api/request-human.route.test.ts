@@ -37,10 +37,12 @@ interface BuildAppOptions {
     slack: { attempted: boolean; ok: boolean; error?: string };
     email: { attempted: boolean; ok: boolean; error?: string };
   }>;
+  run?: ReturnType<typeof makeRun> | null;
+  omitUiBaseUrlAndDebounceHours?: boolean;
 }
 
 async function buildApp(opts: BuildAppOptions = {}) {
-  const run = makeRun();
+  const run = opts.run === undefined ? makeRun() : opts.run;
 
   const mockRunRepo = {
     findById: vi.fn().mockResolvedValue(run),
@@ -49,7 +51,7 @@ async function buildApp(opts: BuildAppOptions = {}) {
   const mockArtifactRepo = {
     findByRunId: vi.fn().mockResolvedValue([]),
     findLatestByType: vi.fn().mockResolvedValue(
-      opts.planPayload !== undefined
+      opts.planPayload !== undefined && run
         ? { id: "art-1", runId: run.id, type: "Plan", version: 1, payloadJson: opts.planPayload, rawText: "", createdAt: new Date() }
         : null,
     ),
@@ -103,13 +105,14 @@ async function buildApp(opts: BuildAppOptions = {}) {
     undefined,
     {
       notificationService: notificationService as never,
-      uiBaseUrl: "http://localhost:5173",
-      debounceHours: 6,
+      ...(opts.omitUiBaseUrlAndDebounceHours
+        ? {}
+        : { uiBaseUrl: "http://localhost:5173", debounceHours: 6 }),
     },
   );
   await app.ready();
 
-  return { app, mockEventRepo, sendHumanRequest };
+  return { app, mockRunRepo, mockEventRepo, sendHumanRequest };
 }
 
 describe("POST /api/runs/:id/actions/request-human", () => {
@@ -216,6 +219,67 @@ describe("POST /api/runs/:id/actions/request-human", () => {
     expect(response.statusCode).toBe(200);
     expect(JSON.parse(response.body).debounced).toBe(false);
     expect(sendHumanRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns 404 when the run does not exist", async () => {
+    const { app } = await buildApp({ run: null });
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/request-human",
+      payload: { reason: "plan_ambiguous", summary: "Any summary" },
+    });
+    expect(response.statusCode).toBe(404);
+    expect(JSON.parse(response.body)).toEqual({ error: "Run not found" });
+  });
+
+  it("does not debounce when the only matching event is outside the debounce window", async () => {
+    const staleTs = new Date(Date.now() - 7 * 60 * 60 * 1000); // 7h ago, default window is 6h
+    const { app, sendHumanRequest } = await buildApp({
+      existingEvents: [
+        { eventType: "SOME_OTHER_EVENT", createdAt: new Date(), payloadJson: {} },
+        {
+          eventType: RunEvent.HUMAN_REQUESTED,
+          createdAt: staleTs,
+          payloadJson: { reason: "plan_ambiguous" },
+        },
+      ],
+    });
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/request-human",
+      payload: { reason: "plan_ambiguous", summary: "Window has elapsed" },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(JSON.parse(response.body).debounced).toBe(false);
+    expect(sendHumanRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back to default uiBaseUrl and debounceHours when neither option is configured", async () => {
+    const { app, sendHumanRequest } = await buildApp({ omitUiBaseUrlAndDebounceHours: true });
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/request-human",
+      payload: { reason: "plan_ambiguous", summary: "Using defaults" },
+    });
+    expect(response.statusCode).toBe(200);
+    const payload = sendHumanRequest.mock.calls[0][0] as { runUrl: string };
+    expect(payload.runUrl).toBe("http://localhost:5173/runs/run-1");
+  });
+
+  it("omits the linear issue identifier when the run has none", async () => {
+    const run = makeRun();
+    (run as { linearIssueIdentifier: string | null }).linearIssueIdentifier = null;
+    const { app, sendHumanRequest } = await buildApp({ run });
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/request-human",
+      payload: { reason: "plan_ambiguous", summary: "No identifier on this run" },
+    });
+    expect(response.statusCode).toBe(200);
+    const payload = sendHumanRequest.mock.calls[0][0] as {
+      linearIssue: { identifier?: string };
+    };
+    expect(payload.linearIssue.identifier).toBeUndefined();
   });
 
   it("records event even when no channels configured (notified all false)", async () => {

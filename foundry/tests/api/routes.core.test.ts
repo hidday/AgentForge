@@ -177,6 +177,17 @@ describe("POST /api/runs/:id/actions/approve-plan", () => {
     expect(orchestrator.runExecution).toHaveBeenCalledWith("run-1", { note: "looks good" });
   });
 
+  it("treats a whitespace-only note as no note provided", async () => {
+    const { app, orchestrator } = buildApp();
+    await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/approve-plan",
+      payload: { note: "    " },
+    });
+
+    expect(orchestrator.approvePlan).toHaveBeenCalledWith("run-1", { note: undefined });
+  });
+
   it("returns 400 when the orchestrator throws", async () => {
     const { app, orchestrator } = buildApp();
     orchestrator.approvePlan.mockRejectedValueOnce(new Error("cannot approve"));
@@ -207,6 +218,40 @@ describe("POST /api/runs/:id/actions/approve-plan", () => {
 
     expect(logErrorSpy).toHaveBeenCalledWith(
       expect.objectContaining({ runId: "run-1", error: "v".repeat(200) }),
+      "Execution failed",
+    );
+  });
+
+  it("returns 400 with a stringified error when the orchestrator rejects a non-Error value", async () => {
+    const { app, orchestrator } = buildApp();
+    orchestrator.approvePlan.mockRejectedValueOnce("not an Error instance");
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/approve-plan",
+      payload: {},
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(JSON.parse(response.body)).toEqual({ error: "not an Error instance" });
+  });
+
+  it("logs a stringified error when the background execution rejects a non-Error value", async () => {
+    const { app, orchestrator } = buildApp();
+    const logErrorSpy = vi.spyOn(app.log, "error");
+    orchestrator.runExecution.mockRejectedValue("execution exploded");
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/approve-plan",
+      payload: {},
+    });
+    expect(response.statusCode).toBe(200);
+
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(logErrorSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: "run-1", error: "execution exploded" }),
       "Execution failed",
     );
   });
@@ -272,6 +317,20 @@ describe("POST /api/runs/:id/actions/reject-plan", () => {
 
     expect(response.statusCode).toBe(400);
   });
+
+  it("returns a stringified error when the orchestrator rejects a non-Error value", async () => {
+    const { app, orchestrator } = buildApp();
+    orchestrator.rejectPlan.mockRejectedValueOnce("rejected without an Error object");
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/reject-plan",
+      payload: {},
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(JSON.parse(response.body)).toEqual({ error: "rejected without an Error object" });
+  });
 });
 
 describe("POST /api/runs/:id/actions/re-review-plan", () => {
@@ -320,6 +379,42 @@ describe("POST /api/runs/:id/actions/re-review-plan", () => {
 
     expect(logErrorSpy).toHaveBeenCalledWith(
       expect.objectContaining({ runId: "run-1", error: "z".repeat(200) }),
+      "Manual re-review failed",
+    );
+  });
+
+  it("returns a stringified error when orchestrator.runManualReReview throws a non-Error value synchronously", async () => {
+    const { app, orchestrator } = buildApp();
+    orchestrator.runManualReReview.mockImplementation(() => {
+      throw "synchronous non-Error failure";
+    });
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/re-review-plan",
+      payload: {},
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(JSON.parse(response.body)).toEqual({ error: "synchronous non-Error failure" });
+  });
+
+  it("logs a stringified error when the background re-review rejects a non-Error value", async () => {
+    const { app, orchestrator } = buildApp();
+    const logErrorSpy = vi.spyOn(app.log, "error");
+    orchestrator.runManualReReview.mockRejectedValue("re-review exploded");
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/re-review-plan",
+      payload: {},
+    });
+    expect(response.statusCode).toBe(200);
+
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(logErrorSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: "run-1", error: "re-review exploded" }),
       "Manual re-review failed",
     );
   });
@@ -373,6 +468,42 @@ describe("POST /api/runs/:id/actions/revise-plan", () => {
       "Manual plan revision failed",
     );
   });
+
+  it("returns a stringified error when orchestrator.runManualPlanRevision throws a non-Error value synchronously", async () => {
+    const { app, orchestrator } = buildApp();
+    orchestrator.runManualPlanRevision.mockImplementation(() => {
+      throw "synchronous non-Error failure";
+    });
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/revise-plan",
+      payload: {},
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(JSON.parse(response.body)).toEqual({ error: "synchronous non-Error failure" });
+  });
+
+  it("logs a stringified error when the background plan revision rejects a non-Error value", async () => {
+    const { app, orchestrator } = buildApp();
+    const logErrorSpy = vi.spyOn(app.log, "error");
+    orchestrator.runManualPlanRevision.mockRejectedValue("revision exploded");
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/revise-plan",
+      payload: {},
+    });
+    expect(response.statusCode).toBe(200);
+
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(logErrorSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: "run-1", error: "revision exploded" }),
+      "Manual plan revision failed",
+    );
+  });
 });
 
 describe("POST /api/runs/:id/actions/approve-review", () => {
@@ -398,6 +529,19 @@ describe("POST /api/runs/:id/actions/approve-review", () => {
     });
 
     expect(response.statusCode).toBe(400);
+  });
+
+  it("returns a stringified error when approveHumanReview rejects a non-Error value", async () => {
+    const { app, orchestrator } = buildApp();
+    orchestrator.approveHumanReview.mockRejectedValueOnce("not ready, no Error object");
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/approve-review",
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(JSON.parse(response.body)).toEqual({ error: "not ready, no Error object" });
   });
 });
 
@@ -427,6 +571,23 @@ describe("POST /api/runs/:id/actions/pause and /resume", () => {
     expect(JSON.parse(response.body)).toEqual({ error: "command rejected" });
   });
 
+  it("pause returns a stringified error when handleCommand rejects a non-Error value", async () => {
+    const { app, orchestrator } = buildApp();
+    orchestrator.handleCommand.mockRejectedValueOnce("pause command rejected, no Error object");
+
+    const response = await app.inject({ method: "POST", url: "/api/runs/run-1/actions/pause" });
+
+    expect(response.statusCode).toBe(400);
+    expect(JSON.parse(response.body)).toEqual({ error: "pause command rejected, no Error object" });
+  });
+
+  it("resume returns 404 when the run does not exist", async () => {
+    const { app } = buildApp({ run: null });
+    const response = await app.inject({ method: "POST", url: "/api/runs/missing/actions/resume" });
+
+    expect(response.statusCode).toBe(404);
+  });
+
   it("resume sends a resume-ai command", async () => {
     const { app, orchestrator } = buildApp();
     const response = await app.inject({ method: "POST", url: "/api/runs/run-1/actions/resume" });
@@ -442,6 +603,18 @@ describe("POST /api/runs/:id/actions/pause and /resume", () => {
     const response = await app.inject({ method: "POST", url: "/api/runs/run-1/actions/resume" });
 
     expect(response.statusCode).toBe(400);
+  });
+
+  it("resume returns a stringified error when handleCommand rejects a non-Error value", async () => {
+    const { app, orchestrator } = buildApp();
+    orchestrator.handleCommand.mockRejectedValueOnce("resume command rejected, no Error object");
+
+    const response = await app.inject({ method: "POST", url: "/api/runs/run-1/actions/resume" });
+
+    expect(response.statusCode).toBe(400);
+    expect(JSON.parse(response.body)).toEqual({
+      error: "resume command rejected, no Error object",
+    });
   });
 });
 
@@ -505,6 +678,20 @@ describe("POST /api/runs/:id/actions/answer-questions -- validation edge cases",
     });
 
     expect(response.statusCode).toBe(400);
+  });
+
+  it("returns a stringified error for a rejection that is neither an Error, PolicyError, nor ValidationError", async () => {
+    const { app, orchestrator } = buildApp();
+    orchestrator.answerQuestions.mockRejectedValueOnce("a bare string rejection");
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/answer-questions",
+      payload: { answers: [{ questionId: "q1", answer: "yes" }] },
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(JSON.parse(response.body)).toEqual({ error: "a bare string rejection" });
   });
 
   it("succeeds with a well-formed answers array", async () => {
@@ -826,6 +1013,17 @@ describe("GET /api/linear/pending", () => {
 
     expect(response.statusCode).toBe(500);
   });
+
+  it("returns a stringified error when discovery rejects a non-Error value", async () => {
+    const linearPollService = {
+      discoverPendingIssues: vi.fn().mockRejectedValue("linear API unreachable"),
+    };
+    const { app } = buildApp({ linearPollService });
+    const response = await app.inject({ method: "GET", url: "/api/linear/pending" });
+
+    expect(response.statusCode).toBe(500);
+    expect(JSON.parse(response.body)).toEqual({ error: "linear API unreachable" });
+  });
 });
 
 describe("POST /api/linear/ingest", () => {
@@ -877,6 +1075,21 @@ describe("POST /api/linear/ingest", () => {
     });
 
     expect(response.statusCode).toBe(500);
+  });
+
+  it("returns a stringified error when starting runs rejects a non-Error value", async () => {
+    const linearPollService = {
+      startRunsForIssues: vi.fn().mockRejectedValue("database connection lost"),
+    };
+    const { app } = buildApp({ linearPollService });
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/linear/ingest",
+      payload: { issueIds: ["i1"] },
+    });
+
+    expect(response.statusCode).toBe(500);
+    expect(JSON.parse(response.body)).toEqual({ error: "database connection lost" });
   });
 });
 

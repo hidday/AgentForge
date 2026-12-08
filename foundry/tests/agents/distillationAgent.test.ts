@@ -779,4 +779,219 @@ describe("DistillationAgent", () => {
       );
     });
   });
+
+  describe("(l) remaining branch coverage", () => {
+    it("truncates an over-limit plan summary and leaves a short one untouched, and omits the dash-description for a step with no description", async () => {
+      const deps = buildDeps();
+      deps.agentSkillRepo.findActiveByRepo.mockResolvedValue([]);
+      const longSummary = "x".repeat(700);
+      deps.artifactRepo.findLatestByType.mockImplementation((_runId: string, type: string) => {
+        if (type === "ExecutionReport") {
+          return Promise.resolve({
+            id: "artifact-exec",
+            runId: "run-1",
+            type: "ExecutionReport" as const,
+            version: 1,
+            payloadJson: {
+              executionVersion: 1,
+              summary: "Short summary.",
+              filesChanged: [],
+              checks: {
+                lint: { status: "pass", details: "ok" },
+                typecheck: { status: "pass", details: "ok" },
+                tests: { status: "pass", details: "ok" },
+              },
+              notes: [],
+              prDraftCreated: false,
+              score: 1,
+              scoreRationale: "ok",
+            },
+            rawText: "{}",
+            createdAt: new Date(),
+          });
+        }
+        if (type === "Plan") {
+          return Promise.resolve({
+            id: "artifact-plan",
+            runId: "run-1",
+            type: "Plan" as const,
+            version: 1,
+            payloadJson: {
+              planVersion: 1,
+              summary: longSummary,
+              assumptions: [],
+              openQuestions: [],
+              risks: [],
+              steps: [{ id: "s1", title: "No-description step", description: "" }],
+              testPlan: "Run tests",
+              confidence: 0.5,
+            },
+            rawText: "{}",
+            createdAt: new Date(),
+          });
+        }
+        return Promise.resolve(null);
+      });
+      deps.agentRunner.run.mockResolvedValue(
+        makeDistillationOutput({ shouldPersist: false, reason: "n/a" }),
+      );
+
+      const agent = buildAgent(deps);
+      await agent.run("run-1", makeRun());
+
+      const call = deps.agentRunner.run.mock.calls[0] as [unknown, { prompt: string }, ...unknown[]];
+      const prompt = call[1].prompt;
+      expect(prompt).toContain("…");
+      expect(prompt).not.toContain("x".repeat(601));
+      expect(prompt).toContain("1. No-description step");
+      expect(prompt).not.toContain("No-description step —");
+    });
+
+    it("falls back to truncated JSON when the ExecutionReport artifact payload fails schema validation", async () => {
+      const deps = buildDeps();
+      deps.agentSkillRepo.findActiveByRepo.mockResolvedValue([]);
+      deps.artifactRepo.findLatestByType.mockImplementation((_runId: string, type: string) => {
+        if (type === "ExecutionReport") {
+          return Promise.resolve({
+            id: "artifact-exec",
+            runId: "run-1",
+            type: "ExecutionReport" as const,
+            version: 1,
+            payloadJson: { not: "a valid execution report shape" },
+            rawText: "{}",
+            createdAt: new Date(),
+          });
+        }
+        return Promise.resolve(null);
+      });
+      deps.agentRunner.run.mockResolvedValue(
+        makeDistillationOutput({ shouldPersist: false, reason: "n/a" }),
+      );
+
+      const agent = buildAgent(deps);
+      await agent.run("run-1", makeRun());
+
+      const call = deps.agentRunner.run.mock.calls[0] as [unknown, { prompt: string }, ...unknown[]];
+      expect(call[1].prompt).toContain('"not":"a valid execution report shape"');
+    });
+
+    it("omits the *why* line for a resolution item without a rationale, with a resolution list at or below the 15-item cap", async () => {
+      const deps = buildDeps();
+      deps.agentSkillRepo.findActiveByRepo.mockResolvedValue([]);
+      const executionPayload = {
+        executionVersion: 1,
+        summary: "ok",
+        filesChanged: [],
+        checks: {
+          lint: { status: "pass", details: "ok" },
+          typecheck: { status: "pass", details: "ok" },
+          tests: { status: "pass", details: "ok" },
+        },
+        notes: [],
+        prDraftCreated: false,
+        score: 1,
+        scoreRationale: "ok",
+      };
+      deps.artifactRepo.findLatestByType.mockImplementation((_runId: string, type: string) => {
+        if (type === "ExecutionReport") {
+          return Promise.resolve({
+            id: "artifact-exec",
+            runId: "run-1",
+            type: "ExecutionReport" as const,
+            version: 1,
+            payloadJson: executionPayload,
+            rawText: "{}",
+            createdAt: new Date(),
+          });
+        }
+        if (type === "Remediation") {
+          return Promise.resolve({
+            id: "artifact-rem",
+            runId: "run-1",
+            type: "Remediation" as const,
+            version: 1,
+            payloadJson: {
+              reviewId: "rev-1",
+              resolution: [
+                { findingId: "f1", status: "accepted", action: "Fixed it", rationale: "" },
+              ],
+              readyForHumanReview: true,
+              executionReport: executionPayload,
+            },
+            rawText: "{}",
+            createdAt: new Date(),
+          });
+        }
+        return Promise.resolve(null);
+      });
+      deps.agentRunner.run.mockResolvedValue(
+        makeDistillationOutput({ shouldPersist: false, reason: "n/a" }),
+      );
+
+      const agent = buildAgent(deps);
+      await agent.run("run-1", makeRun());
+
+      const call = deps.agentRunner.run.mock.calls[0] as [unknown, { prompt: string }, ...unknown[]];
+      const prompt = call[1].prompt;
+      expect(prompt).toContain("- [accepted] f1: Fixed it");
+      expect(prompt).not.toContain("*why*");
+      expect(prompt).not.toContain("…and");
+    });
+
+    it("falls back to empty strings for a missing Linear title/description, and to taskCategory for a skill with no name", async () => {
+      const deps = buildDeps();
+      deps.agentSkillRepo.findActiveByRepo.mockResolvedValue([
+        {
+          ...makeSkill({
+            taskCategory: "database migrations",
+            skillMarkdown: "Always write a down-migration before applying schema changes.",
+          }),
+          // makeSkill's own `name: overrides.name ?? "auth-middleware"` default
+          // means passing `name: null` through it is coalesced right back to
+          // "auth-middleware"; override the field directly instead.
+          name: null,
+        },
+      ]);
+      deps.agentRunner.run.mockResolvedValue(
+        makeDistillationOutput({ shouldPersist: false, reason: "n/a" }),
+      );
+
+      const agent = buildAgent(deps);
+      const run = makeRun({
+        linearIssueTitle: null,
+        linearIssueDescription: "Needs a schema migration",
+      } as never);
+      await agent.run("run-1", run);
+
+      const call = deps.agentRunner.run.mock.calls[0] as [unknown, { prompt: string }, ...unknown[]];
+      const prompt = call[1].prompt;
+      expect(prompt).toContain("- [database migrations] database migrations:");
+      expect(prompt).toContain("**Task Category Hint**: \n");
+    });
+
+    it("emits reason='parse_error' when the agent runner throws a non-Error value", async () => {
+      const deps = buildDeps();
+      deps.agentSkillRepo.findActiveByRepo.mockResolvedValue([]);
+      deps.agentRunner.run.mockRejectedValue("a plain string failure, not an Error instance");
+
+      const agent = buildAgent(deps);
+      await agent.run("run-1", makeRun());
+
+      expect(deps.agentSkillRepo.create).not.toHaveBeenCalled();
+      expect(deps.eventRepo.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          payloadJson: expect.objectContaining({
+            shouldPersist: false,
+            reason: "parse_error",
+          }),
+        }),
+      );
+      expect(deps.logger.warn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          error: "a plain string failure, not an Error instance",
+        }),
+        expect.any(String),
+      );
+    });
+  });
 });

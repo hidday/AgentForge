@@ -830,4 +830,42 @@ describe("ProcessRunner orphan log tailing and finalization", () => {
 
     expect(() => watchCallbacks[0]!()).not.toThrow();
   });
+
+  it("polls with pid 0 once the tracked entry has already been finalized, instead of throwing on a missing pid", () => {
+    vi.useFakeTimers();
+    vi.mocked(watch).mockImplementation(() => ({ close: vi.fn() }) as never);
+
+    const runner = new ProcessRunner("real", makeLogger() as never, undefined, spoolDir);
+    const logPath = join(spoolDir, "gone.log");
+    writeFileSync(logPath, "start");
+    writeFileSync(
+      join(spoolDir, "gone.json"),
+      JSON.stringify({
+        id: "gone",
+        pid: process.pid,
+        command: "sleep",
+        args: [],
+        runId: "run-gone",
+        stage: "executor",
+        runtime: "claude-code",
+        startedAt: new Date().toISOString(),
+        logFile: logPath,
+      }),
+    );
+
+    runner.rehydrateOrphans();
+    expect(runner.getActiveProcesses()).toHaveLength(1);
+
+    // Finalize the entry out-of-band (as a real exit-detection poll would),
+    // leaving the orphan-watch interval still scheduled and about to fire.
+    (runner as never as { finalizeOrphan: (id: string) => void }).finalizeOrphan("gone");
+    expect(runner.getActiveProcesses()).toHaveLength(0);
+
+    const killSpy = vi.spyOn(process, "kill").mockImplementation(() => true);
+    vi.advanceTimersByTime(5000);
+
+    expect(killSpy).toHaveBeenCalledWith(0, 0);
+
+    killSpy.mockRestore();
+  });
 });

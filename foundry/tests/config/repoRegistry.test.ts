@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, existsSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -8,6 +8,11 @@ import {
   type ReposConfig,
   type RepoEntry,
 } from "../../src/config/repoRegistry.js";
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, statSync: vi.fn(actual.statSync) };
+});
 
 function makeLogger() {
   return { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
@@ -242,6 +247,33 @@ describe("RepoRegistry", () => {
       // fires correctly for a file working directory.
       expect(() => registry.validateWorkingDirectory(filePath)).toThrow(
         /Working directory is not a git repository/,
+      );
+    });
+
+    it("throws when the .git entry is neither a directory nor a file", () => {
+      mkdirSync(join(base, ".git"));
+      // The first statSync call validateWorkingDirectory makes is for the
+      // .git entry; fake it into reporting neither shape, which no real
+      // filesystem entry can do, to exercise this defensive branch.
+      vi.mocked(statSync).mockImplementationOnce(
+        () => ({ isDirectory: () => false, isFile: () => false }) as ReturnType<typeof statSync>,
+      );
+      expect(() => registry.validateWorkingDirectory(base)).toThrow(
+        /Working directory has invalid \.git entry/,
+      );
+    });
+
+    it("throws when the working directory itself is not a directory, past the .git checks", () => {
+      mkdirSync(join(base, ".git"));
+      // First statSync call (the .git entry) reports a normal directory;
+      // second call (the working directory itself) reports not-a-directory.
+      vi.mocked(statSync)
+        .mockImplementationOnce(
+          () => ({ isDirectory: () => true, isFile: () => false }) as ReturnType<typeof statSync>,
+        )
+        .mockImplementationOnce(() => ({ isDirectory: () => false }) as ReturnType<typeof statSync>);
+      expect(() => registry.validateWorkingDirectory(base)).toThrow(
+        /Working directory path is not a directory/,
       );
     });
   });
