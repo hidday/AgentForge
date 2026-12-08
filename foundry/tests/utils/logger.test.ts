@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { logger } from "../../src/utils/logger.js";
 import { env } from "../../src/config/env.js";
 
@@ -16,5 +16,18 @@ describe("logger", () => {
 
   it("does not throw when logging a message with structured fields", () => {
     expect(() => logger.info({ scope: "test" }, "logger smoke test")).not.toThrow();
+  });
+
+  it("omits the pino-pretty transport in production", async () => {
+    const originalNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    vi.resetModules();
+    try {
+      const { logger: prodLogger } = await import("../../src/utils/logger.js");
+      expect(() => prodLogger.info("production logger smoke test")).not.toThrow();
+    } finally {
+      process.env.NODE_ENV = originalNodeEnv;
+      vi.resetModules();
+    }
   });
 });

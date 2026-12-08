@@ -355,6 +355,7 @@ describe("PlannerAgent.run()", () => {
           assumptions: ["Uses Fastify"],
           openQuestions: [
             { id: "q1", question: "Strip or reject unknowns?", requiredForExecution: true },
+            { id: "q2", question: "Is logging verbosity configurable?", requiredForExecution: false },
           ],
           risks: ["May break existing clients"],
           steps: [{ id: "s1", title: "Do X", description: "Implement X" }],
@@ -370,7 +371,9 @@ describe("PlannerAgent.run()", () => {
       expect(prompt).toContain("1. **Do X** (s1): Implement X");
       expect(prompt).toContain("**Risks:**\n- May break existing clients");
       expect(prompt).toContain("**Assumptions:**\n- Uses Fastify");
-      expect(prompt).toContain("*(blocks execution)*");
+      expect(prompt).toContain("- [q1] Strip or reject unknowns? *(blocks execution)*");
+      expect(prompt).toContain("- [q2] Is logging verbosity configurable?");
+      expect(prompt).not.toContain("configurable? *(blocks execution)*");
       expect(prompt).toContain("**Test Plan:** Run the suite");
     });
 

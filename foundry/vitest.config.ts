@@ -12,7 +12,9 @@ export default defineConfig({
       // it is exercised by running the app, not by unit tests.
       // src/generated/** is Prisma-generated client code (see prisma/schema.prisma
       // generator output path); it is untestable/unowned generated output.
-      exclude: ["src/server.ts", "src/generated/**"],
+      // runnerTypes.ts contains only `interface`/`import type` declarations,
+      // which compile to an empty module with zero executable statements.
+      exclude: ["src/server.ts", "src/generated/**", "src/runtime/runnerTypes.ts"],
       reporter: ["text", "json-summary", "html"],
       reportsDirectory: "coverage",
     },

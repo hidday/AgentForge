@@ -280,6 +280,32 @@ describe("DistillationAgent", () => {
         }),
       );
     });
+
+    it("includes a formatted list of existing skills in the LLM prompt when the pool is non-empty", async () => {
+      const deps = buildDeps();
+      // Deliberately unrelated to the "Add auth middleware" task so this
+      // doesn't trip the novelty pre-check gate.
+      deps.agentSkillRepo.findActiveByRepo.mockResolvedValue([
+        makeSkill({
+          id: "skill-db",
+          name: "db-migration-rollback",
+          taskCategory: "database migrations",
+          skillMarkdown: "Always write a down-migration before applying schema changes.",
+        }),
+      ]);
+      deps.agentSkillRepo.countActiveByRepo.mockResolvedValue(1);
+      deps.agentRunner.run.mockResolvedValue(
+        makeDistillationOutput({ shouldPersist: false, reason: "not novel enough" }),
+      );
+
+      const agent = buildAgent(deps);
+      await agent.run("run-1", makeRun());
+
+      const callArgs = deps.agentRunner.run.mock.calls[0] as unknown[];
+      const prompt = (callArgs[1] as { prompt: string }).prompt;
+      expect(prompt).toContain("- [db-migration-rollback] database migrations:");
+      expect(prompt).toContain("Always write a down-migration before applying schema changes.");
+    });
   });
 
   describe("(d) Headroom gate: pool at MAX_SKILLS_PER_REPO, LLM says persist", () => {
@@ -492,27 +518,29 @@ describe("DistillationAgent", () => {
   describe("(j) plan/execution/remediation summarization with real artifacts", () => {
     function withPlanExecutionRemediation(
       deps: ReturnType<typeof buildDeps>,
-      overrides: { plan?: unknown; remediation?: unknown } = {},
+      overrides: { plan?: unknown; remediation?: unknown; execution?: unknown } = {},
     ) {
       const executionArtifact = {
         id: "artifact-exec",
         runId: "run-1",
         type: "ExecutionReport" as const,
         version: 1,
-        payloadJson: {
-          executionVersion: 1,
-          summary: "Implemented the feature across many files.",
-          filesChanged: Array.from({ length: 45 }, (_, i) => `src/file${String(i)}.ts`),
-          checks: {
-            lint: { status: "fail", details: "3 lint errors found" },
-            typecheck: { status: "pass", details: "ok" },
-            tests: { status: "pass", details: "ok" },
+        payloadJson:
+          overrides.execution ??
+          {
+            executionVersion: 1,
+            summary: "Implemented the feature across many files.",
+            filesChanged: Array.from({ length: 45 }, (_, i) => `src/file${String(i)}.ts`),
+            checks: {
+              lint: { status: "fail", details: "3 lint errors found" },
+              typecheck: { status: "pass", details: "ok" },
+              tests: { status: "pass", details: "ok" },
+            },
+            notes: ["Discovered a footgun with the ORM", "Second note"],
+            prDraftCreated: true,
+            score: 0.6,
+            scoreRationale: "Some checks failed",
           },
-          notes: ["Discovered a footgun with the ORM", "Second note"],
-          prDraftCreated: true,
-          score: 0.6,
-          scoreRationale: "Some checks failed",
-        },
         rawText: "{}",
         createdAt: new Date(),
       };

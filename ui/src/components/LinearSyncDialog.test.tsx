@@ -265,6 +265,99 @@ describe("LinearSyncDialog", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  it("clears a stale min-loader-delay timer when the dialog closes and reopens mid-cycle", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const onClose = vi.fn();
+
+    // Never resolves — this cycle's auto-close must come from the scheduled
+    // min-loader-delay timer (SSE observed everything, but we're still
+    // inside the MIN_LOADER_MS window), not from the HTTP response.
+    mockApi.ingestIssues.mockReturnValue(new Promise(() => {}));
+
+    const { rerender } = render(
+      <LinearSyncDialog open={true} onClose={onClose} onIngested={vi.fn()} />,
+    );
+    await waitFor(() => expect(screen.getByText(issueA.title)).toBeDefined());
+
+    await user.click(screen.getByRole("button", { name: /start 2 runs/i }));
+
+    // SSE observes both issues immediately (well under MIN_LOADER_MS), so
+    // maybeAutoClose schedules a deferred retry via setTimeout instead of
+    // closing right away.
+    fireSSE({ type: "run:created", runId: "run-a", issueId: issueA.id });
+    fireSSE({ type: "run:created", runId: "run-b", issueId: issueB.id });
+
+    const timersAfterSchedule = vi.getTimerCount();
+    expect(timersAfterSchedule).toBeGreaterThan(0);
+
+    // The dialog closes (parent flips `open` to false) before the deferred
+    // timer fires. The effect for `open === false` must NOT touch the timer.
+    rerender(<LinearSyncDialog open={false} onClose={onClose} onIngested={vi.fn()} />);
+    expect(vi.getTimerCount()).toBe(timersAfterSchedule);
+
+    // Reopening before the stale timer fires must clear it and reset the
+    // ingest-tracking refs for a clean new cycle.
+    mockApi.fetchPendingIssues.mockResolvedValue({ issues: [issueA, issueB] });
+    rerender(<LinearSyncDialog open={true} onClose={onClose} onIngested={vi.fn()} />);
+
+    expect(vi.getTimerCount()).toBeLessThan(timersAfterSchedule);
+
+    // Advancing well past MIN_LOADER_MS must NOT trigger a stale auto-close
+    // from the cleared cycle (pendingIdsRef was reset on reopen).
+    await act(async () => {
+      vi.advanceTimersByTime(2000);
+    });
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("calls onIngestComplete a second time with authoritative counts when the HTTP response resolves after SSE already auto-closed it", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const onClose = vi.fn();
+    const onIngested = vi.fn();
+    const onIngestComplete = vi.fn();
+
+    let resolveIngest!: (v: { ok: boolean; started: string[]; skipped: string[] }) => void;
+    mockApi.ingestIssues.mockReturnValue(
+      new Promise((res) => {
+        resolveIngest = res;
+      }),
+    );
+
+    render(
+      <LinearSyncDialog
+        open={true}
+        onClose={onClose}
+        onIngested={onIngested}
+        onIngestComplete={onIngestComplete}
+      />,
+    );
+    await waitFor(() => expect(screen.getByText(issueA.title)).toBeDefined());
+    await user.click(screen.getByRole("button", { name: /start 2 runs/i }));
+
+    // SSE observes both issues before the HTTP response lands.
+    fireSSE({ type: "run:created", runId: "run-a", issueId: issueA.id });
+    fireSSE({ type: "run:created", runId: "run-b", issueId: issueB.id });
+
+    // Let MIN_LOADER_MS elapse so the SSE path drives the auto-close.
+    await act(async () => {
+      vi.advanceTimersByTime(700);
+    });
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    // Optimistic summary synthesized from SSE observation (HTTP pending).
+    expect(onIngestComplete).toHaveBeenCalledTimes(1);
+    expect(onIngestComplete).toHaveBeenCalledWith({ started: 2, skipped: 0 });
+
+    // Now the HTTP response lands with the authoritative started/skipped split.
+    await act(async () => {
+      resolveIngest({ ok: true, started: [issueA.id], skipped: [issueB.id] });
+    });
+
+    await waitFor(() => expect(onIngestComplete).toHaveBeenCalledTimes(2));
+    expect(onIngestComplete).toHaveBeenLastCalledWith({ started: 1, skipped: 1 });
+    expect(onIngested).toHaveBeenCalledOnce();
+  });
+
   it("stays open and surfaces the error when ingestIssues rejects", async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     const onClose = vi.fn();

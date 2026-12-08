@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor, act } from "@testing-library/react";
+import { render, screen, waitFor, act, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Artifact } from "@/api/client.ts";
 
@@ -241,6 +241,39 @@ describe("ChatPanel", () => {
 
     // No message should have been added to the list
     expect(screen.queryByText("Failing question")).toBeNull();
+  });
+
+  it("submitting the form with only whitespace input is a no-op (does not call the API)", async () => {
+    const { container } = render(<ChatPanel runId={RUN_ID} artifacts={[]} />);
+    const input = screen.getByPlaceholderText(/ask the agent/i);
+    // The Send button is disabled for whitespace-only input, but the <form>
+    // can still receive a submit event directly (e.g. pressing Enter), which
+    // must hit the `if (!trimmed || isLoading) return;` guard rather than
+    // calling the API with an empty message.
+    await userEvent.type(input, "   ");
+    const form = container.querySelector("form")!;
+    fireEvent.submit(form);
+
+    expect(mockApi.sendChatMessage).not.toHaveBeenCalled();
+    expect(screen.queryByText(/agent is thinking/i)).toBeNull();
+  });
+
+  it("re-submitting the form directly while a request is already in flight does not send a second request", async () => {
+    mockApi.sendChatMessage.mockReturnValue(new Promise(() => {})); // never resolves
+    const { container } = render(<ChatPanel runId={RUN_ID} artifacts={[]} />);
+    const input = screen.getByPlaceholderText(/ask the agent/i);
+    await userEvent.type(input, "First question");
+    const form = container.querySelector("form")!;
+    fireEvent.submit(form);
+
+    await waitFor(() => {
+      expect(mockApi.sendChatMessage).toHaveBeenCalledTimes(1);
+    });
+
+    // isLoading is now true; a direct form submit (bypassing the disabled
+    // Send button) must hit the `isLoading` half of the guard and no-op.
+    fireEvent.submit(form);
+    expect(mockApi.sendChatMessage).toHaveBeenCalledTimes(1);
   });
 
   it("collapses the message list when the header is clicked, and expands again on a second click", async () => {

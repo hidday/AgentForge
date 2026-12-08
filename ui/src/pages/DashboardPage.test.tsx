@@ -139,6 +139,26 @@ describe("DashboardPage", () => {
     expect(statsGrid.textContent).toContain("1Done");
   });
 
+  it("counts a run with an unrecognized state toward Total without crashing or affecting known categories", () => {
+    mockUseRuns.mockReturnValue({
+      runs: [
+        makeRun({ id: "r1", state: "SomeFutureState" }), // not in STATE_CATEGORY_MAP
+        makeRun({ id: "r2", state: "Done" }),
+      ],
+      loading: false,
+      error: null,
+      refetch: vi.fn(),
+    });
+    renderPage();
+
+    const statsGrid = screen.getByText("Total").closest(".grid")!;
+    expect(statsGrid.textContent).toContain("2Total");
+    expect(statsGrid.textContent).toContain("1Done");
+    expect(statsGrid.textContent).toContain("0Active");
+    expect(statsGrid.textContent).toContain("0Awaiting");
+    expect(statsGrid.textContent).toContain("0Blocked");
+  });
+
   it("filters the visible runs when a filter button is clicked", async () => {
     mockUseRuns.mockReturnValue({
       runs: [

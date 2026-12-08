@@ -107,6 +107,29 @@ describe("DistilledSkillPanel", () => {
     expect(screen.getAllByText("some-category").length).toBeGreaterThan(0);
   });
 
+  it("falls back to the literal 'distilled-skill' name when no name or taskCategory exists anywhere", () => {
+    render(
+      <DistilledSkillPanel
+        distilledSkill={null}
+        distillationDecision={{ ...decision, name: null, taskCategory: null }}
+      />,
+    );
+    expect(screen.getByText("distilled-skill")).toBeDefined();
+  });
+
+  it("renders no description paragraph when neither the skill nor the decision has one", () => {
+    render(
+      <DistilledSkillPanel
+        distilledSkill={null}
+        distillationDecision={{ ...decision, description: null }}
+      />,
+    );
+    // The fallback "content could not be loaded" message still renders,
+    // but no separate description text should appear above it.
+    expect(screen.getByText(/content could not be loaded/i)).toBeDefined();
+    expect(screen.queryByText(decision.description)).toBeNull();
+  });
+
   it("shows a fallback message when persistence succeeded but content is missing", () => {
     render(
       <DistilledSkillPanel

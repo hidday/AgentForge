@@ -128,6 +128,45 @@ describe("parseClaudeOutput – tool_use extraction", () => {
     expect(result[0].type).toBe("tool_use");
     expect(result[0].content).toContain("foo");
   });
+
+  it("truncates a long JSON summary fallback with an ellipsis", () => {
+    const line = JSON.stringify({
+      content: [
+        { type: "tool_use", name: "Custom", input: { unknownField: "y".repeat(250) } },
+      ],
+    });
+    const result = parseClaudeOutput(line);
+    expect(result[0].content).toHaveLength(201);
+    expect(result[0].content.endsWith("…")).toBe(true);
+  });
+
+  it("extracts the 'path' field from tool input when present", () => {
+    const line = JSON.stringify({
+      content: [{ type: "tool_use", name: "Glob", input: { path: "/src/components" } }],
+    });
+    const result = parseClaudeOutput(line);
+    expect(result[0].content).toBe("/src/components");
+  });
+
+  it("returns a short content field as-is, without truncation", () => {
+    const line = JSON.stringify({
+      content: [{ type: "tool_use", name: "Write", input: { content: "short" } }],
+    });
+    const result = parseClaudeOutput(line);
+    expect(result[0].content).toBe("short");
+  });
+
+  it("returns an empty string for tool input that is not an object", () => {
+    const line = JSON.stringify({
+      content: [{ type: "tool_use", name: "NoInput", input: "not-an-object" }],
+    });
+    const result = parseClaudeOutput(line);
+    expect(result[0]).toEqual<ParsedBlock>({
+      type: "tool_use",
+      content: "",
+      toolName: "NoInput",
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -168,6 +207,38 @@ describe("parseClaudeOutput – tool_result extraction", () => {
   it("skips object tool_use_result with no stdout/stderr content", () => {
     const line = JSON.stringify({ tool_use_result: { stdout: "  ", stderr: " " } });
     expect(parseClaudeOutput(line)).toEqual([]);
+  });
+
+  it("JSON-stringifies a tool_result whose content is an object rather than a string", () => {
+    const line = JSON.stringify([
+      { type: "tool_result", content: { ok: true, count: 3 }, is_error: false },
+    ]);
+    const result = parseClaudeOutput(line);
+    expect(result).toEqual<ParsedBlock[]>([
+      { type: "tool_result", content: JSON.stringify({ ok: true, count: 3 }), isError: false },
+    ]);
+  });
+
+  it("stringifies a tool_result whose content is neither a string nor an object", () => {
+    const line = JSON.stringify([{ type: "tool_result", content: 42, is_error: false }]);
+    const result = parseClaudeOutput(line);
+    expect(result).toEqual<ParsedBlock[]>([
+      { type: "tool_result", content: "42", isError: false },
+    ]);
+  });
+
+  it("defaults to an empty string for a tool_result with no content field at all", () => {
+    const line = JSON.stringify([{ type: "tool_result", is_error: false }]);
+    const result = parseClaudeOutput(line);
+    expect(result).toEqual<ParsedBlock[]>([{ type: "tool_result", content: "", isError: false }]);
+  });
+
+  it("skips non-object entries in a content array instead of throwing", () => {
+    const line = JSON.stringify({
+      content: ["a raw string entry", 42, null, { type: "text", text: "real text" }],
+    });
+    const result = parseClaudeOutput(line);
+    expect(result).toEqual<ParsedBlock[]>([{ type: "text", content: "real text" }]);
   });
 
   it("extracts tool_result from a bare content array", () => {
@@ -325,6 +396,15 @@ describe("parseClaudeOutput – partial line noise filtering", () => {
   it("filters partial lines with stop_reason:null + stop_sequence:null", () => {
     const fragment =
       'parser"},"caller":{"type":"direct"}}],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":2}}';
+    expect(parseClaudeOutput(fragment)).toEqual([]);
+  });
+
+  it("filters a stop_reason:null + stop_sequence:null fragment with no other metadata keywords present", () => {
+    // Unlike the fragment above (caught earlier by the token-metadata regex
+    // via "input_tokens"), this one carries nothing else the earlier noise
+    // checks would match, so it must be the stop_reason/stop_sequence check
+    // itself that filters it out.
+    const fragment = '],"stop_reason":null,"stop_sequence":null}';
     expect(parseClaudeOutput(fragment)).toEqual([]);
   });
 

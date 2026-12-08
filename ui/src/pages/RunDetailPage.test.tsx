@@ -129,6 +129,25 @@ describe("RunDetailPage", () => {
     expect(screen.getByText("ENG-77")).toBeDefined();
   });
 
+  it("falls all the way back to the truncated issue id when both title and identifier are missing", () => {
+    mockUseRun.mockReturnValue({
+      data: {
+        run: makeRun({
+          linearIssueTitle: null,
+          linearIssueIdentifier: null,
+          linearIssueId: "issue-xyz987",
+        }),
+        artifacts: [],
+        events: [],
+      },
+      loading: false,
+      error: null,
+      refetch: vi.fn(),
+    });
+    renderPage();
+    expect(screen.getByText("issue-xyz987".slice(0, 8))).toBeDefined();
+  });
+
   it("does not render the Linear link, PR link, or editor links when their data is absent", () => {
     mockUseRun.mockReturnValue({
       data: {

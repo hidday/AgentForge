@@ -212,6 +212,27 @@ describe("LinearPollService.startRunsForIssues", () => {
     );
   });
 
+  it("stringifies a non-Error rejection from orchestrator.startRun", async () => {
+    const logger = makeLogger();
+    const runRepo = { findActiveByIssueId: vi.fn().mockResolvedValue(null) };
+    const orchestrator = { startRun: vi.fn().mockRejectedValue("plain string failure") };
+    const svc = new LinearPollService(
+      {} as never,
+      runRepo as never,
+      orchestrator as never,
+      {} as never,
+      logger as never,
+    );
+
+    const result = await svc.startRunsForIssues(["i1"]);
+
+    expect(result).toEqual({ started: [], skipped: ["i1"] });
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.objectContaining({ issueId: "i1", error: "plain string failure" }),
+      "Failed to start run for issue",
+    );
+  });
+
   it("handles a mix of started, skipped-existing, and failed issues", async () => {
     const logger = makeLogger();
     const runRepo = {
