@@ -127,7 +127,7 @@ describe("DistilledSkillPanel", () => {
     // The fallback "content could not be loaded" message still renders,
     // but no separate description text should appear above it.
     expect(screen.getByText(/content could not be loaded/i)).toBeDefined();
-    expect(screen.queryByText(decision.description)).toBeNull();
+    expect(screen.queryByText(decision.description!)).toBeNull();
   });
 
   it("shows a fallback message when persistence succeeded but content is missing", () => {
