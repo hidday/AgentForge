@@ -43,4 +43,26 @@ describe("db/prisma singleton", () => {
     await expect(disconnectPrisma()).resolves.toBeUndefined();
     expect(disconnect).not.toHaveBeenCalled();
   });
+
+  it("enables query/info logging when LOG_LEVEL is debug", async () => {
+    const prismaPgCtor = (await import("@prisma/adapter-pg")).PrismaPg as unknown as ReturnType<
+      typeof vi.fn
+    >;
+    prismaPgCtor.mockClear();
+    vi.doMock("../../src/config/env.js", () => ({
+      env: { DATABASE_URL: "postgresql://test:test@localhost:5432/test", LOG_LEVEL: "debug" },
+    }));
+    const prismaClientCtor = (await import("../../src/generated/prisma/client.js"))
+      .PrismaClient as unknown as ReturnType<typeof vi.fn>;
+    prismaClientCtor.mockClear();
+
+    const { getPrismaClient } = await import("../../src/db/prisma.js");
+    getPrismaClient();
+
+    expect(prismaClientCtor).toHaveBeenCalledWith(
+      expect.objectContaining({ log: ["query", "info", "warn", "error"] }),
+    );
+
+    vi.doUnmock("../../src/config/env.js");
+  });
 });

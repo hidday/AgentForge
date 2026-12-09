@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { transition } from "../../src/orchestrator/stateMachine.js";
+import { transition, getValidEvents } from "../../src/orchestrator/stateMachine.js";
 import { RunState } from "../../src/domain/runState.js";
 import { RunEvent } from "../../src/domain/runEvent.js";
 import { StateTransitionError } from "../../src/utils/errors.js";
@@ -31,5 +31,9 @@ describe("stateMachine.transition - invalid transitions", () => {
       expect((err as StateTransitionError).fromState).toBe(RunState.Todo);
       expect((err as StateTransitionError).event).toBe(RunEvent.PLAN_APPROVED);
     }
+  });
+
+  it("getValidEvents returns an empty array for a state with no transition-table entry", () => {
+    expect(getValidEvents(RunState.Done)).toEqual([]);
   });
 });
