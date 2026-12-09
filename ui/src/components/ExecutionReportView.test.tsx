@@ -14,6 +14,16 @@ describe("ExecutionReportView", () => {
     expect(screen.getByText("Score: 65%")).toBeTruthy();
   });
 
+  it("applies the waiting score color in the 0.4-0.7 mid-range", () => {
+    const { container } = render(<ExecutionReportView report={{ score: 0.55 }} />);
+    expect(container.querySelector(".bg-state-waiting")).toBeTruthy();
+  });
+
+  it("applies the done score color at or above 0.7", () => {
+    const { container } = render(<ExecutionReportView report={{ score: 0.85 }} />);
+    expect(container.querySelector(".bg-state-done")).toBeTruthy();
+  });
+
   it("renders the score rationale beneath the score bar", () => {
     render(
       <ExecutionReportView

@@ -177,7 +177,8 @@ describe("ActionBar", () => {
     mockApi.pauseRun.mockResolvedValue({ ok: true });
     render(<ActionBar runId="run-1" state="Implementing" onAction={vi.fn()} />);
     await userEvent.click(screen.getByText("Pause"));
-    await userEvent.click(screen.getByRole("button", { name: "Pause" }));
+    const pauseButtons = screen.getAllByRole("button", { name: "Pause" });
+    await userEvent.click(pauseButtons[pauseButtons.length - 1]);
     expect(mockApi.pauseRun).toHaveBeenCalledWith("run-1");
   });
 
@@ -185,7 +186,8 @@ describe("ActionBar", () => {
     mockApi.resumeRun.mockResolvedValue({ ok: true });
     render(<ActionBar runId="run-1" state="AIBlocked" onAction={vi.fn()} />);
     await userEvent.click(screen.getByText("Resume"));
-    await userEvent.click(screen.getByRole("button", { name: "Resume" }));
+    const resumeButtons = screen.getAllByRole("button", { name: "Resume" });
+    await userEvent.click(resumeButtons[resumeButtons.length - 1]);
     expect(mockApi.resumeRun).toHaveBeenCalledWith("run-1");
   });
 

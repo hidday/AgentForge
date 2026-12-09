@@ -64,6 +64,26 @@ describe("ChatPanel extra coverage", () => {
     await vi.waitFor(() => expect((input as HTMLInputElement).value).toBe(""));
   });
 
+  it("does not submit when the input is only whitespace", async () => {
+    render(<ChatPanel runId="run-1" artifacts={[]} />);
+    const input = screen.getByPlaceholderText("Ask the agent about this run…");
+    await userEvent.type(input, "   ");
+    const form = input.closest("form")!;
+    form.requestSubmit();
+    expect(mockApi.sendChatMessage).not.toHaveBeenCalled();
+  });
+
+  it("defaults content to an empty string when the artifact payload omits it", () => {
+    render(
+      <ChatPanel
+        runId="run-1"
+        artifacts={[makeArtifact({ payloadJson: { role: "user" } })]}
+      />,
+    );
+    // No crash, and no message text is rendered for the contentless message.
+    expect(screen.queryByText("hi")).toBeNull();
+  });
+
   it("shows an error message when the chat request fails", async () => {
     mockApi.sendChatMessage.mockRejectedValue(new Error("agent unavailable"));
     render(<ChatPanel runId="run-1" artifacts={[]} />);

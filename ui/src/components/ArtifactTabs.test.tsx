@@ -133,6 +133,28 @@ describe("ArtifactTabs", () => {
     expect(screen.getByText("Declined")).toBeTruthy();
   });
 
+  it("styles dismissed, partially_incorporated and unknown disposition statuses distinctly", () => {
+    render(
+      <ArtifactTabs
+        artifacts={[
+          makeArtifact({
+            type: "PlanRevision",
+            payloadJson: {
+              dispositions: [
+                { findingId: "F1", status: "dismissed", rationale: "No" },
+                { findingId: "F2", status: "partially_incorporated", rationale: "Some" },
+                { findingId: "F3", status: "weird_status", rationale: "?" },
+              ],
+            },
+          }),
+        ]}
+      />,
+    );
+    expect(screen.getByText("dismissed")).toBeTruthy();
+    expect(screen.getByText("partially incorporated")).toBeTruthy();
+    expect(screen.getByText("weird status")).toBeTruthy();
+  });
+
   it("renders an ExecutionReport tab via the execution label", () => {
     render(
       <ArtifactTabs

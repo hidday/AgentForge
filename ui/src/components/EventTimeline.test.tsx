@@ -76,4 +76,14 @@ describe("EventTimeline", () => {
     );
     expect(container.querySelector(".text-accent")).toBeTruthy();
   });
+
+  it("falls back to the default icons for an unrecognized eventType and source", () => {
+    render(
+      <EventTimeline
+        events={[makeEvent({ eventType: "SOME_UNKNOWN_EVENT", source: "system" })]}
+      />,
+    );
+    expect(screen.getByText("Some Unknown Event")).toBeTruthy();
+    expect(screen.getByText("system")).toBeTruthy();
+  });
 });
