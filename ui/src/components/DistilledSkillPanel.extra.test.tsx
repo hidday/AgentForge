@@ -21,6 +21,54 @@ describe("DistilledSkillPanel extra coverage", () => {
     expect(screen.getByText("Failed to load skill")).toBeTruthy();
   });
 
+  it("renders the displaced skill id when present", () => {
+    render(
+      <DistilledSkillPanel
+        distilledSkill={{
+          id: "skill-1",
+          repoSlug: "org/repo",
+          name: "My Skill",
+          description: "A description",
+          taskCategory: "testing",
+          skillMarkdown: "# Skill body",
+          utilityScore: 0.5,
+          lastUsedAt: new Date().toISOString(),
+        }}
+        distillationDecision={{
+          shouldPersist: true,
+          reason: "High utility",
+          taskCategory: "testing",
+          name: "My Skill",
+          description: "A description",
+          displacedSkillId: "old-skill-id-12345",
+        }}
+      />,
+    );
+    expect(screen.getByText(/Displaced skill:/)).toBeTruthy();
+    expect(screen.getByText(/old-skil/)).toBeTruthy();
+  });
+
+  it("falls back through the name and description chain when distilledSkill is null", () => {
+    render(
+      <DistilledSkillPanel
+        distilledSkill={null}
+        distillationDecision={{
+          shouldPersist: true,
+          reason: "Reusable pattern",
+          taskCategory: "infra",
+          name: null,
+          description: "Decision-level description",
+          displacedSkillId: null,
+        }}
+      />,
+    );
+    expect(screen.getAllByText("infra").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("Decision-level description")).toBeTruthy();
+    expect(
+      screen.getByText("A skill was persisted for this run, but its content could not be loaded."),
+    ).toBeTruthy();
+  });
+
   it("prioritizes the loading state over an error when both are set", () => {
     render(
       <DistilledSkillPanel

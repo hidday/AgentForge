@@ -67,4 +67,40 @@ describe("WorkflowStepper", () => {
     expect(screen.queryByText("Revising Plan")).toBeNull();
     expect(screen.queryByText("Blocked")).toBeNull();
   });
+
+  it("ignores events with no payload.to and keeps only the first timestamp for a repeated state", () => {
+    render(
+      <WorkflowStepper
+        currentState="Implementing"
+        events={[
+          {
+            id: "e0",
+            runId: "r1",
+            eventType: "EXECUTION_STARTED",
+            source: "ai",
+            payloadJson: null,
+            createdAt: new Date().toISOString(),
+          },
+          {
+            id: "e1",
+            runId: "r1",
+            eventType: "PLAN_APPROVED",
+            source: "human",
+            payloadJson: { to: "Implementing" },
+            createdAt: new Date(Date.now() - 100_000).toISOString(),
+          },
+          {
+            id: "e2",
+            runId: "r1",
+            eventType: "EXECUTION_STARTED",
+            source: "ai",
+            payloadJson: { to: "Implementing" },
+            createdAt: new Date().toISOString(),
+          },
+        ]}
+      />,
+    );
+    // Only one timestamp is rendered for "Implementing" (the first one seen).
+    expect(screen.getAllByText(/ago$/)).toHaveLength(1);
+  });
 });

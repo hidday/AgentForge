@@ -75,10 +75,15 @@ describe("RunsTable", () => {
     expect(screen.getByText("—")).toBeTruthy();
   });
 
-  it("renders an external Linear link when a URL is present", () => {
+  it("renders an external Linear link when a URL is present and stops row-click propagation", async () => {
     renderTable([makeRun({ linearIssueUrl: "https://linear.app/issue/1" })]);
     const link = screen.getByTitle("Open in Linear") as HTMLAnchorElement;
     expect(link.getAttribute("href")).toBe("https://linear.app/issue/1");
+
+    const stopSpy = vi.spyOn(MouseEvent.prototype, "stopPropagation");
+    await userEvent.click(link);
+    expect(stopSpy).toHaveBeenCalled();
+    stopSpy.mockRestore();
   });
 
   it("calls api.approvePlan when the approve icon is clicked for AwaitingPlanApproval", async () => {

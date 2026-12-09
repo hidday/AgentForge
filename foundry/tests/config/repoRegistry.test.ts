@@ -63,6 +63,17 @@ describe("RepoRegistry", () => {
     expect(registry.getDefaultRepo().name).toBe("repo-a");
   });
 
+  it("getRepoByLinearProject returns the matching entry or undefined", () => {
+    const repoB = makeRepoEntry({ name: "repo-b", linearProject: "Core" });
+    const registry = new RepoRegistry(
+      "/repos",
+      makeConfig({ repos: [makeRepoEntry(), repoB] }),
+      makeLogger() as never,
+    );
+    expect(registry.getRepoByLinearProject("Core")?.name).toBe("repo-b");
+    expect(registry.getRepoByLinearProject("Unknown")).toBeUndefined();
+  });
+
   it("resolveForIssue matches by Linear project first", () => {
     const repoB = makeRepoEntry({ name: "repo-b", linearProject: "Core" });
     const registry = new RepoRegistry(
