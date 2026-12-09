@@ -34,6 +34,38 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
+describe("RealLinearClient.getRelatedContext blocker hydration failure", () => {
+  it("logs a warning and omits a blocker relation whose issue fails to hydrate", async () => {
+    const logger = makeLogger();
+    const goodBlocker = makeSdkIssue({ id: "blocker-good", identifier: "PRY-2" });
+    const focus = makeSdkIssue({
+      id: "focus-id",
+      parent: Promise.resolve(null),
+      inverseRelations: () =>
+        Promise.resolve({
+          nodes: [
+            { id: "rel-bad", type: "blocks", issue: Promise.reject(new Error("deleted")) },
+            { id: "rel-good", type: "blocks", issue: Promise.resolve(goodBlocker) },
+          ],
+        }),
+    });
+    const sdk = {
+      issue: vi.fn().mockResolvedValue(focus),
+    };
+    const client = new RealLinearClient("test-key", logger as never);
+    (client as unknown as { sdk: unknown }).sdk = sdk;
+
+    const ctx = await client.getRelatedContext("focus-id");
+
+    expect(ctx.blockers).toHaveLength(1);
+    expect(ctx.blockers[0].id).toBe("blocker-good");
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ relationId: "rel-bad", focusIssueId: "focus-id" }),
+      "Failed to hydrate blocker issue from relation",
+    );
+  });
+});
+
 describe("RealLinearClient", () => {
   it("getIssue maps the SDK issue into a LinearIssue, defaulting missing state", async () => {
     const sdkIssue = makeSdkIssue({ state: Promise.resolve(null) });
