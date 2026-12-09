@@ -4,18 +4,18 @@ import { api } from "./client.ts";
 type FetchMock = ReturnType<typeof vi.fn>;
 
 describe("api client", () => {
-  const originalFetch = global.fetch;
+  const originalFetch = globalThis.fetch;
 
   beforeEach(() => {
-    global.fetch = vi.fn() as unknown as typeof fetch;
+    globalThis.fetch = vi.fn() as unknown as typeof fetch;
   });
 
   afterEach(() => {
-    global.fetch = originalFetch;
+    globalThis.fetch = originalFetch;
   });
 
   function mockOk(body: unknown) {
-    (global.fetch as FetchMock).mockResolvedValue({
+    (globalThis.fetch as FetchMock).mockResolvedValue({
       ok: true,
       status: 200,
       json: async () => body,
@@ -23,7 +23,7 @@ describe("api client", () => {
   }
 
   function mockError(status: number, body: unknown = {}) {
-    (global.fetch as FetchMock).mockResolvedValue({
+    (globalThis.fetch as FetchMock).mockResolvedValue({
       ok: false,
       status,
       json: async () => body,
@@ -33,32 +33,32 @@ describe("api client", () => {
   it("GET requests omit a Content-Type header", async () => {
     mockOk({ runs: [] });
     await api.getRuns();
-    const [, options] = (global.fetch as FetchMock).mock.calls[0] as [string, RequestInit];
+    const [, options] = (globalThis.fetch as FetchMock).mock.calls[0] as [string, RequestInit];
     expect((options.headers as Record<string, string>)["Content-Type"]).toBeUndefined();
   });
 
   it("getRuns requests the base path with no filter", async () => {
     mockOk({ runs: [] });
     await api.getRuns();
-    expect(global.fetch).toHaveBeenCalledWith("/api/runs", expect.anything());
+    expect(globalThis.fetch).toHaveBeenCalledWith("/api/runs", expect.anything());
   });
 
   it("getRuns appends the state filter as a query param", async () => {
     mockOk({ runs: [] });
     await api.getRuns("Planning");
-    expect(global.fetch).toHaveBeenCalledWith("/api/runs?state=Planning", expect.anything());
+    expect(globalThis.fetch).toHaveBeenCalledWith("/api/runs?state=Planning", expect.anything());
   });
 
   it("getRun requests /runs/:id", async () => {
     mockOk({ run: {}, artifacts: [], events: [] });
     await api.getRun("run-1");
-    expect(global.fetch).toHaveBeenCalledWith("/api/runs/run-1", expect.anything());
+    expect(globalThis.fetch).toHaveBeenCalledWith("/api/runs/run-1", expect.anything());
   });
 
   it("POST requests set a JSON Content-Type header and serialize the body", async () => {
     mockOk({ ok: true, state: "Implementing" });
     await api.approvePlan("run-1", "looks good");
-    const [url, options] = (global.fetch as FetchMock).mock.calls[0] as [string, RequestInit];
+    const [url, options] = (globalThis.fetch as FetchMock).mock.calls[0] as [string, RequestInit];
     expect(url).toBe("/api/runs/run-1/actions/approve-plan");
     expect(options.method).toBe("POST");
     expect((options.headers as Record<string, string>)["Content-Type"]).toBe("application/json");
@@ -68,28 +68,28 @@ describe("api client", () => {
   it("omits an empty note rather than sending an empty string", async () => {
     mockOk({ ok: true, state: "Implementing" });
     await api.approvePlan("run-1");
-    const [, options] = (global.fetch as FetchMock).mock.calls[0] as [string, RequestInit];
+    const [, options] = (globalThis.fetch as FetchMock).mock.calls[0] as [string, RequestInit];
     expect(JSON.parse(options.body as string)).toEqual({});
   });
 
   it("rejectPlan defaults mode to 'iterate'", async () => {
     mockOk({ ok: true, state: "Planning" });
     await api.rejectPlan("run-1", "feedback");
-    const [, options] = (global.fetch as FetchMock).mock.calls[0] as [string, RequestInit];
+    const [, options] = (globalThis.fetch as FetchMock).mock.calls[0] as [string, RequestInit];
     expect(JSON.parse(options.body as string)).toEqual({ context: "feedback", mode: "iterate" });
   });
 
   it("rejectPlan forwards an explicit mode", async () => {
     mockOk({ ok: true, state: "Planning" });
     await api.rejectPlan("run-1", "feedback", "fresh");
-    const [, options] = (global.fetch as FetchMock).mock.calls[0] as [string, RequestInit];
+    const [, options] = (globalThis.fetch as FetchMock).mock.calls[0] as [string, RequestInit];
     expect(JSON.parse(options.body as string)).toEqual({ context: "feedback", mode: "fresh" });
   });
 
   it("pauseRun POSTs with no body", async () => {
     mockOk({ ok: true });
     await api.pauseRun("run-1");
-    expect(global.fetch).toHaveBeenCalledWith("/api/runs/run-1/actions/pause", {
+    expect(globalThis.fetch).toHaveBeenCalledWith("/api/runs/run-1/actions/pause", {
       headers: {},
       method: "POST",
     });
@@ -98,26 +98,26 @@ describe("api client", () => {
   it("getActiveProcesses omits the runId filter when not provided", async () => {
     mockOk({ processes: [] });
     await api.getActiveProcesses();
-    expect(global.fetch).toHaveBeenCalledWith("/api/processes", expect.anything());
+    expect(globalThis.fetch).toHaveBeenCalledWith("/api/processes", expect.anything());
   });
 
   it("getActiveProcesses includes the runId filter when provided", async () => {
     mockOk({ processes: [] });
     await api.getActiveProcesses("run-1");
-    expect(global.fetch).toHaveBeenCalledWith("/api/processes?runId=run-1", expect.anything());
+    expect(globalThis.fetch).toHaveBeenCalledWith("/api/processes?runId=run-1", expect.anything());
   });
 
   it("ingestIssues posts the issueIds array", async () => {
     mockOk({ ok: true, started: ["a"], skipped: [] });
     await api.ingestIssues(["a", "b"]);
-    const [, options] = (global.fetch as FetchMock).mock.calls[0] as [string, RequestInit];
+    const [, options] = (globalThis.fetch as FetchMock).mock.calls[0] as [string, RequestInit];
     expect(JSON.parse(options.body as string)).toEqual({ issueIds: ["a", "b"] });
   });
 
   it("answerQuestions posts the answers array", async () => {
     mockOk({ ok: true, run: {} });
     await api.answerQuestions("run-1", [{ questionId: "q1", answer: "a" }]);
-    const [, options] = (global.fetch as FetchMock).mock.calls[0] as [string, RequestInit];
+    const [, options] = (globalThis.fetch as FetchMock).mock.calls[0] as [string, RequestInit];
     expect(JSON.parse(options.body as string)).toEqual({
       answers: [{ questionId: "q1", answer: "a" }],
     });
@@ -126,7 +126,7 @@ describe("api client", () => {
   it("sendChatMessage posts the message", async () => {
     mockOk({ reply: "hi", durationMs: 10 });
     await api.sendChatMessage("run-1", "hello");
-    const [, options] = (global.fetch as FetchMock).mock.calls[0] as [string, RequestInit];
+    const [, options] = (globalThis.fetch as FetchMock).mock.calls[0] as [string, RequestInit];
     expect(JSON.parse(options.body as string)).toEqual({ message: "hello" });
   });
 
@@ -147,7 +147,7 @@ describe("api client", () => {
   });
 
   it("falls back to an HTTP status message when the error body is not valid JSON", async () => {
-    (global.fetch as FetchMock).mockResolvedValue({
+    (globalThis.fetch as FetchMock).mockResolvedValue({
       ok: false,
       status: 502,
       json: async () => {
@@ -160,7 +160,7 @@ describe("api client", () => {
   it("fetchPendingIssues requests the linear pending endpoint", async () => {
     mockOk({ issues: [] });
     await api.fetchPendingIssues();
-    expect(global.fetch).toHaveBeenCalledWith("/api/linear/pending", expect.anything());
+    expect(globalThis.fetch).toHaveBeenCalledWith("/api/linear/pending", expect.anything());
   });
 
   it("hits the documented endpoints for the remaining simple actions", async () => {
@@ -175,7 +175,7 @@ describe("api client", () => {
     await api.getProcessOutput("proc-1");
     await api.resumeRun("run-1");
 
-    const urls = (global.fetch as FetchMock).mock.calls.map((c) => c[0]);
+    const urls = (globalThis.fetch as FetchMock).mock.calls.map((c) => c[0]);
     expect(urls).toEqual([
       "/api/runs/run-1/actions/retry",
       "/api/runs/run-1/actions/approve-review",

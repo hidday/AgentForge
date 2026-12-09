@@ -17,19 +17,19 @@ class FakeEventSource {
   }
 }
 
-type GlobalWithEventSource = typeof globalThis & { EventSource: typeof FakeEventSource };
+const globalAsRecord = globalThis as unknown as Record<string, unknown>;
 
 describe("useSSE", () => {
-  let original: typeof FakeEventSource | undefined;
+  let original: unknown;
 
   beforeEach(() => {
     FakeEventSource.instances = [];
-    original = (globalThis as GlobalWithEventSource).EventSource;
-    (globalThis as GlobalWithEventSource).EventSource = FakeEventSource;
+    original = globalAsRecord.EventSource;
+    globalAsRecord.EventSource = FakeEventSource;
   });
 
   afterEach(() => {
-    (globalThis as GlobalWithEventSource).EventSource = original as typeof FakeEventSource;
+    globalAsRecord.EventSource = original;
   });
 
   it("opens exactly one EventSource to the events stream endpoint", () => {

@@ -3,7 +3,7 @@ import { api } from "./client.ts";
 
 describe("api client extra2 — falsy optional-note branches", () => {
   beforeEach(() => {
-    global.fetch = vi.fn().mockResolvedValue({
+    globalThis.fetch = vi.fn().mockResolvedValue({
       ok: true,
       json: () => Promise.resolve({ ok: true }),
     }) as unknown as typeof fetch;
@@ -11,19 +11,19 @@ describe("api client extra2 — falsy optional-note branches", () => {
 
   it("rejectPlan omits context when not provided", async () => {
     await api.rejectPlan("run-1");
-    const body = JSON.parse((global.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body);
+    const body = JSON.parse((globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body);
     expect(body).toEqual({ context: undefined, mode: "iterate" });
   });
 
   it("reReviewPlan omits note when not provided", async () => {
     await api.reReviewPlan("run-1");
-    const body = JSON.parse((global.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body);
+    const body = JSON.parse((globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body);
     expect(body).toEqual({ note: undefined });
   });
 
   it("revisePlan omits note when not provided", async () => {
     await api.revisePlan("run-1");
-    const body = JSON.parse((global.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body);
+    const body = JSON.parse((globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body);
     expect(body).toEqual({ note: undefined });
   });
 });
