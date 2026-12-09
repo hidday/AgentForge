@@ -52,6 +52,15 @@ describe("RealGitHubClient", () => {
     );
   });
 
+  it("verifyRepoAccess stringifies a non-Error throw from the API client", async () => {
+    const client = makeClient();
+    // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
+    mockOctokitInstance.repos.get.mockRejectedValueOnce("plain string failure");
+    await expect(client.verifyRepoAccess("acme/repo")).rejects.toThrow(
+      /Original: plain string failure/,
+    );
+  });
+
   it("getDefaultBranch returns the branch name from the API", async () => {
     const client = makeClient();
     mockOctokitInstance.repos.get.mockResolvedValueOnce({ data: { default_branch: "main" } });
@@ -262,6 +271,30 @@ describe("RealGitHubClient", () => {
     await expect(
       client.createPRReviewComment("acme/repo", 1, "finding", "src/a.ts"),
     ).rejects.toThrow(/GitHub createPRReviewComment failed/);
+  });
+
+  it("createPRReviewComment rethrows a non-422 error from the line-level attempt (bubbles to the outer catch)", async () => {
+    const client = makeClient();
+    mockOctokitInstance.pulls.get.mockResolvedValueOnce({ data: { head: { sha: "sha1" } } });
+    mockOctokitInstance.pulls.createReviewComment.mockRejectedValueOnce(
+      new Error("server exploded"),
+    );
+
+    await expect(
+      client.createPRReviewComment("acme/repo", 1, "finding", "src/a.ts", 10),
+    ).rejects.toThrow(/GitHub createPRReviewComment failed/);
+  });
+
+  it("replyToReviewComment logs a debug message and resolves on success", async () => {
+    const client = makeClient();
+    mockOctokitInstance.pulls.createReplyForReviewComment.mockResolvedValueOnce({});
+
+    await expect(
+      client.replyToReviewComment("acme/repo", 1, 500, "thanks"),
+    ).resolves.toBeUndefined();
+    expect(mockOctokitInstance.pulls.createReplyForReviewComment).toHaveBeenCalledWith(
+      expect.objectContaining({ comment_id: 500, body: "thanks" }),
+    );
   });
 
   it("replyToReviewComment never throws -- logs a warning and swallows failures", async () => {
