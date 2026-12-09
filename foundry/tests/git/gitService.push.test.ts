@@ -88,4 +88,22 @@ describe("GitService.push / commitAndPush", () => {
       svc.commitAndPush(repoPath, "feature/expected-branch", "message"),
     ).rejects.toThrow(BranchMismatchError);
   });
+
+  it("hasChanges() throws GitError when the git invocation itself fails (not a git repository)", async () => {
+    const notARepo = mkdtempSync(join(tmpdir(), "gitservice-not-a-repo-"));
+    try {
+      await expect(svc.hasChanges(notARepo)).rejects.toThrow(GitError);
+    } finally {
+      rmSync(notARepo, { recursive: true, force: true });
+    }
+  });
+
+  it("commitAll() throws GitError when the git invocation itself fails (not a git repository)", async () => {
+    const notARepo = mkdtempSync(join(tmpdir(), "gitservice-not-a-repo-"));
+    try {
+      await expect(svc.commitAll(notARepo, "msg")).rejects.toThrow(GitError);
+    } finally {
+      rmSync(notARepo, { recursive: true, force: true });
+    }
+  });
 });
