@@ -21,6 +21,36 @@ function makePayload(overrides: Partial<NotificationPayload> = {}): Notification
   };
 }
 
+describe("reasonLabel (via NotificationService.sendHumanRequest title)", () => {
+  const originalFetch = global.fetch;
+
+  beforeEach(() => {
+    global.fetch = vi.fn().mockResolvedValue({ ok: true });
+  });
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+  });
+
+  it.each([
+    ["plan_ambiguous", "Plan needs review (ambiguous)"],
+    ["plan_low_confidence", "Plan needs review (low confidence)"],
+    ["impl_rejected", "Implementation needs review (rejected by agent)"],
+    ["impl_uncertain", "Implementation needs review (uncertain)"],
+    ["other", "Human intervention requested"],
+  ] as const)("renders the correct label for reason=%s", async (reason, expectedLabel) => {
+    const service = new NotificationService(
+      { emailFrom: "bot@acme.com", slackWebhookUrl: "https://hooks.slack.com/x" },
+      makeLogger() as never,
+    );
+
+    await service.sendHumanRequest(makePayload({ reason }));
+
+    const body = JSON.parse((global.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body);
+    expect(body.text).toContain(expectedLabel);
+  });
+});
+
 describe("NotificationService.isConfigured", () => {
   it("is false when neither slack nor email are configured", () => {
     const service = new NotificationService(
@@ -188,6 +218,32 @@ describe("NotificationService.sendHumanRequest", () => {
     expect(result.slack.ok).toBe(true);
     expect(result.email.ok).toBe(true);
     expect(global.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("includes plan confidence and open questions in the rendered email text and html", async () => {
+    (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true });
+    const service = new NotificationService(
+      { emailFrom: "bot@acme.com", emailTo: "a@acme.com", resendApiKey: "key" },
+      makeLogger() as never,
+    );
+
+    await service.sendHumanRequest(
+      makePayload({
+        planConfidence: 0.81,
+        openQuestions: [
+          { id: "q1", question: "Which region?", requiredForExecution: true },
+          { id: "q2", question: "Any SLAs?", requiredForExecution: false },
+        ],
+      }),
+    );
+
+    const body = JSON.parse((global.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body);
+    expect(body.text).toContain("Plan confidence: 0.81");
+    expect(body.text).toContain("Open questions:");
+    expect(body.text).toContain("[required] Which region?");
+    expect(body.text).toContain("- Any SLAs?");
+    expect(body.html).toContain("[required]");
+    expect(body.html).toContain("Which region?");
   });
 
   it("handles untitled issues and missing issue url gracefully in both slack and email paths", async () => {
