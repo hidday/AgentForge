@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor, act } from "@testing-library/react";
+import { render, screen, waitFor, act, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Artifact } from "@/api/client.ts";
 
@@ -214,6 +214,19 @@ describe("ChatPanel", () => {
     expect(screen.queryByText("Failing question")).toBeNull();
   });
 
+  it("shows a generic error message when a non-Error value is rejected", async () => {
+    mockApi.sendChatMessage.mockRejectedValue("network down");
+
+    render(<ChatPanel runId={RUN_ID} artifacts={[]} />);
+    const input = screen.getByPlaceholderText(/ask the agent/i);
+    await userEvent.type(input, "Question");
+    await userEvent.click(screen.getByRole("button", { name: /send/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Chat request failed")).toBeDefined();
+    });
+  });
+
   it("message list does not change from artifact-derived count when only local state changes", async () => {
     let resolveRequest!: (v: { reply: string; durationMs: number }) => void;
     mockApi.sendChatMessage.mockReturnValue(
@@ -249,6 +262,101 @@ describe("ChatPanel", () => {
       // After resolution, still only artifact-derived messages (2 from props)
       // "New question" should NOT appear
       expect(screen.queryByText("New question")).toBeNull();
+    });
+  });
+
+  it("clicking the header collapses the panel, hiding the message list and input", async () => {
+    render(<ChatPanel runId={RUN_ID} artifacts={[]} />);
+
+    // Expanded by default — input is present
+    expect(screen.getByPlaceholderText(/ask the agent/i)).toBeDefined();
+
+    const header = screen.getByText("Chat with Agent").closest("button") as HTMLButtonElement;
+    await userEvent.click(header);
+
+    expect(screen.queryByPlaceholderText(/ask the agent/i)).toBeNull();
+
+    // Clicking again re-expands
+    await userEvent.click(header);
+    expect(screen.getByPlaceholderText(/ask the agent/i)).toBeDefined();
+  });
+
+  it("auto-scrolls the anchor into view when messages change, if scrollIntoView is available", () => {
+    const scrollIntoViewMock = vi.fn();
+    Object.defineProperty(window.HTMLElement.prototype, "scrollIntoView", {
+      configurable: true,
+      value: scrollIntoViewMock,
+    });
+
+    const { rerender } = render(<ChatPanel runId={RUN_ID} artifacts={[]} />);
+    expect(scrollIntoViewMock).toHaveBeenCalledWith({ behavior: "smooth" });
+
+    scrollIntoViewMock.mockClear();
+    const artifacts: Artifact[] = [
+      makeArtifact("user", "Hello", "a1", "2024-01-01T00:00:01Z"),
+    ];
+    rerender(<ChatPanel runId={RUN_ID} artifacts={artifacts} />);
+    expect(scrollIntoViewMock).toHaveBeenCalledWith({ behavior: "smooth" });
+
+    // @ts-expect-error -- cleanup the prototype patch
+    delete window.HTMLElement.prototype.scrollIntoView;
+  });
+
+  it("falls back to empty content when an assistant artifact's payload has no content field", () => {
+    const artifacts: Artifact[] = [
+      {
+        id: "a1",
+        runId: RUN_ID,
+        type: "ChatMessage",
+        version: 1,
+        payloadJson: { role: "assistant" },
+        rawText: "",
+        createdAt: "2024-01-01T00:00:01Z",
+      },
+    ];
+    render(<ChatPanel runId={RUN_ID} artifacts={artifacts} />);
+
+    const markdownEl = screen.getByTestId("markdown-content");
+    expect(markdownEl.textContent).toBe("");
+  });
+
+  it("submitting the form directly with only whitespace input is a no-op (no api call)", () => {
+    render(<ChatPanel runId={RUN_ID} artifacts={[]} />);
+    const input = screen.getByPlaceholderText(/ask the agent/i) as HTMLInputElement;
+
+    fireEvent.change(input, { target: { value: "   " } });
+    const form = input.closest("form") as HTMLFormElement;
+    fireEvent.submit(form);
+
+    expect(mockApi.sendChatMessage).not.toHaveBeenCalled();
+  });
+
+  it("submitting again while a request is already in flight is a no-op (isLoading guard)", async () => {
+    let resolveRequest!: (v: { reply: string; durationMs: number }) => void;
+    mockApi.sendChatMessage.mockReturnValue(
+      new Promise<{ reply: string; durationMs: number }>((res) => {
+        resolveRequest = res;
+      }),
+    );
+
+    render(<ChatPanel runId={RUN_ID} artifacts={[]} />);
+    const input = screen.getByPlaceholderText(/ask the agent/i) as HTMLInputElement;
+    await userEvent.type(input, "First");
+    const form = input.closest("form") as HTMLFormElement;
+    fireEvent.submit(form);
+
+    expect(mockApi.sendChatMessage).toHaveBeenCalledTimes(1);
+
+    // Still "loading" — a second submit (bypassing the disabled button) must
+    // not fire a second request.
+    fireEvent.submit(form);
+    expect(mockApi.sendChatMessage).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      resolveRequest({ reply: "Done", durationMs: 50 });
+    });
+    await waitFor(() => {
+      expect(screen.queryByText(/agent is thinking/i)).toBeNull();
     });
   });
 });

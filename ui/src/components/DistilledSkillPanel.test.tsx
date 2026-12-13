@@ -32,6 +32,32 @@ const skill: SkillDocument = {
 };
 
 describe("DistilledSkillPanel", () => {
+  it("shows a loading indicator when loading is true, regardless of other props", () => {
+    render(
+      <DistilledSkillPanel
+        distilledSkill={null}
+        distillationDecision={null}
+        loading={true}
+      />,
+    );
+
+    expect(screen.getByText(/loading distilled skill/i)).toBeDefined();
+  });
+
+  it("shows the error message when error is set, even if loading is false", () => {
+    render(
+      <DistilledSkillPanel
+        distilledSkill={skill}
+        distillationDecision={decision}
+        error="Failed to fetch distilled skill"
+      />,
+    );
+
+    expect(screen.getByText("Failed to fetch distilled skill")).toBeDefined();
+    // Error takes precedence over rendering the skill content
+    expect(screen.queryByText("Distilled Skill")).toBeNull();
+  });
+
   it("renders nothing when distillation did not persist a skill", () => {
     const { container } = render(
       <DistilledSkillPanel
@@ -63,6 +89,68 @@ describe("DistilledSkillPanel", () => {
     );
     expect(screen.getByText(/SKILL.md export preview/i)).toBeDefined();
     expect(screen.getByText(/name: dev-env-pause-resume-footguns/)).toBeDefined();
+  });
+
+  it("falls back through the skillName chain: decision.name when skill.name is absent", () => {
+    render(
+      <DistilledSkillPanel
+        distilledSkill={{ ...skill, name: null }}
+        distillationDecision={decision}
+      />,
+    );
+    expect(screen.getByText(decision.name!)).toBeDefined();
+  });
+
+  it("falls back through the skillName chain: skill.taskCategory when both names are absent", () => {
+    render(
+      <DistilledSkillPanel
+        distilledSkill={{ ...skill, name: null, taskCategory: "skill-task-category" }}
+        distillationDecision={{ ...decision, name: null }}
+      />,
+    );
+    // Renders twice: once as the resolved skillName, once as the (also
+    // resolved) taskCategory subtitle — both legitimately show this value.
+    expect(screen.getAllByText("skill-task-category").length).toBe(2);
+  });
+
+  it("falls back through the skillName chain: decision.taskCategory when there is no distilled skill object", () => {
+    render(
+      <DistilledSkillPanel
+        distilledSkill={null}
+        distillationDecision={{ ...decision, name: null, taskCategory: "decision-task-category" }}
+      />,
+    );
+    expect(screen.getAllByText("decision-task-category").length).toBe(2);
+  });
+
+  it("falls back to the literal 'distilled-skill' when nothing in the chain is available", () => {
+    render(
+      <DistilledSkillPanel
+        distilledSkill={null}
+        distillationDecision={{ ...decision, name: null, taskCategory: null }}
+      />,
+    );
+    expect(screen.getByText("distilled-skill")).toBeDefined();
+  });
+
+  it("shows the displaced skill id when present, truncated to 8 characters", () => {
+    render(
+      <DistilledSkillPanel
+        distilledSkill={skill}
+        distillationDecision={{ ...decision, displacedSkillId: "abcdefgh12345678" }}
+      />,
+    );
+    expect(screen.getByText(/Displaced skill: abcdefgh/)).toBeDefined();
+  });
+
+  it("renders no description paragraph when neither skill nor decision provides one", () => {
+    render(
+      <DistilledSkillPanel
+        distilledSkill={{ ...skill, description: null }}
+        distillationDecision={{ ...decision, description: null }}
+      />,
+    );
+    expect(screen.queryByText(/Use when changing/i)).toBeNull();
   });
 
   it("shows a fallback message when persistence succeeded but content is missing", () => {
