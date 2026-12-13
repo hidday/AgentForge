@@ -131,6 +131,20 @@ describe("RunsTable", () => {
     expect(screen.queryByTitle("Open in Linear")).toBeNull();
   });
 
+  it("stops propagation when the external Linear link is clicked", async () => {
+    const outerClick = vi.fn();
+    render(
+      <MemoryRouter>
+        <div onClick={outerClick}>
+          <RunsTable runs={[makeRun({ linearIssueUrl: "https://linear.app/x" })]} />
+        </div>
+      </MemoryRouter>,
+    );
+
+    await userEvent.click(screen.getByTitle("Open in Linear"));
+    expect(outerClick).not.toHaveBeenCalled();
+  });
+
   it("links the issue title and chevron to /runs/:id", () => {
     renderTable([makeRun({ id: "run-xyz" })]);
     const link = screen.getByRole("link", { name: "Fix the bug" });
