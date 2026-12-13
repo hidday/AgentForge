@@ -341,6 +341,21 @@ describe("ActionBar", () => {
       });
     });
 
+    it("switching back to 'Revise plan' (iterate) mode after selecting 'Start fresh' submits with 'iterate'", async () => {
+      render(<ActionBar runId={RUN_ID} state="AwaitingPlanApproval" onAction={vi.fn()} />);
+
+      await userEvent.click(screen.getByRole("button", { name: "Reject Plan" }));
+      const panel = dialogPanel("Reject Plan");
+
+      await userEvent.click(within(panel).getByRole("button", { name: /start fresh/i }));
+      await userEvent.click(within(panel).getByRole("button", { name: /revise plan/i }));
+      await userEvent.click(within(panel).getByRole("button", { name: "Reject Plan" }));
+
+      await waitFor(() => {
+        expect(mockApi.rejectPlan).toHaveBeenCalledWith(RUN_ID, undefined, "iterate");
+      });
+    });
+
     it("Cancel closes the dialog, resets feedback/mode, and does not call the API", async () => {
       render(<ActionBar runId={RUN_ID} state="AwaitingPlanApproval" onAction={vi.fn()} />);
 
