@@ -19,7 +19,7 @@ describe("useSSE", () => {
   beforeEach(() => {
     MockEventSource.instances = [];
     // @ts-expect-error -- installing a minimal EventSource mock for jsdom
-    global.EventSource = MockEventSource;
+    globalThis.EventSource = MockEventSource;
   });
 
   it("constructs an EventSource pointed at /api/events/stream", () => {

@@ -26,7 +26,7 @@ describe("useRunSkills", () => {
     vi.clearAllMocks();
     MockEventSource.instances = [];
     // @ts-expect-error -- installing a minimal EventSource mock for jsdom
-    global.EventSource = MockEventSource;
+    globalThis.EventSource = MockEventSource;
   });
 
   it("starts in a loading state with null data", () => {

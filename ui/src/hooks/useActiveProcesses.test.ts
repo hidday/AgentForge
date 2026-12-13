@@ -44,7 +44,7 @@ describe("useActiveProcesses", () => {
     vi.clearAllMocks();
     MockEventSource.instances = [];
     // @ts-expect-error -- installing a minimal EventSource mock for jsdom
-    global.EventSource = MockEventSource;
+    globalThis.EventSource = MockEventSource;
   });
 
   it("starts with empty processes, no active process, and empty output", () => {
