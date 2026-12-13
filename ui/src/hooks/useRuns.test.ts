@@ -136,6 +136,23 @@ describe("useRuns", () => {
     expect(mockApi.getRuns).toHaveBeenCalledTimes(1);
   });
 
+  it("ignores SSE events of an unrelated type (no refetch, no state mutation)", async () => {
+    mockApi.getRuns.mockResolvedValue({ runs: [{ id: "r1", state: "planning" }] });
+    const { result } = renderHook(() => useRuns());
+
+    await waitFor(() => expect(result.current.runs).toHaveLength(1));
+
+    const source = MockEventSource.instances[0];
+    act(() => {
+      source.onmessage!({
+        data: JSON.stringify({ type: "process:started", runId: "r1" }),
+      });
+    });
+
+    expect(mockApi.getRuns).toHaveBeenCalledTimes(1);
+    expect(result.current.runs[0]!.state).toBe("planning");
+  });
+
   it("leaves other runs unchanged when a run:state-changed event targets a different run id", async () => {
     mockApi.getRuns.mockResolvedValue({
       runs: [

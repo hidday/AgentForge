@@ -131,4 +131,152 @@ describe("api client", () => {
       expect(callOptions.method).toBe("POST");
     });
   });
+
+  describe("remaining endpoints (thin wrappers over request())", () => {
+    beforeEach(() => {
+      (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(jsonResponse({ ok: true }));
+    });
+
+    it("getRunSkills calls the run skills endpoint", async () => {
+      await api.getRunSkills("r1");
+      expect(global.fetch).toHaveBeenCalledWith("/api/runs/r1/skills", expect.anything());
+    });
+
+    it("getArtifacts calls the artifacts endpoint", async () => {
+      await api.getArtifacts("r1");
+      expect(global.fetch).toHaveBeenCalledWith("/api/runs/r1/artifacts", expect.anything());
+    });
+
+    it("getEvents calls the events endpoint", async () => {
+      await api.getEvents("r1");
+      expect(global.fetch).toHaveBeenCalledWith("/api/runs/r1/events", expect.anything());
+    });
+
+    it("rejectPlan sends context and defaults mode to 'iterate'", async () => {
+      await api.rejectPlan("r1", "needs work");
+      expect(global.fetch).toHaveBeenCalledWith(
+        "/api/runs/r1/actions/reject-plan",
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({ context: "needs work", mode: "iterate" }),
+        }),
+      );
+    });
+
+    it("rejectPlan honors an explicit mode and omits context when absent", async () => {
+      await api.rejectPlan("r1", undefined, "fresh");
+      const callOptions = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1];
+      expect(JSON.parse(callOptions.body)).toEqual({ context: undefined, mode: "fresh" });
+    });
+
+    it("reReviewPlan posts to the re-review-plan endpoint with a note", async () => {
+      await api.reReviewPlan("r1", "note");
+      expect(global.fetch).toHaveBeenCalledWith(
+        "/api/runs/r1/actions/re-review-plan",
+        expect.objectContaining({ method: "POST" }),
+      );
+      const callOptions = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1];
+      expect(JSON.parse(callOptions.body)).toEqual({ note: "note" });
+    });
+
+    it("reReviewPlan omits the note when not provided", async () => {
+      await api.reReviewPlan("r1");
+      const callOptions = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1];
+      expect(JSON.parse(callOptions.body)).toEqual({});
+    });
+
+    it("revisePlan posts to the revise-plan endpoint with a note", async () => {
+      await api.revisePlan("r1", "note");
+      expect(global.fetch).toHaveBeenCalledWith(
+        "/api/runs/r1/actions/revise-plan",
+        expect.objectContaining({ method: "POST" }),
+      );
+      const callOptions = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1];
+      expect(JSON.parse(callOptions.body)).toEqual({ note: "note" });
+    });
+
+    it("revisePlan omits the note when not provided", async () => {
+      await api.revisePlan("r1");
+      const callOptions = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1];
+      expect(JSON.parse(callOptions.body)).toEqual({});
+    });
+
+    it("pauseRun posts to the pause endpoint", async () => {
+      await api.pauseRun("r1");
+      expect(global.fetch).toHaveBeenCalledWith(
+        "/api/runs/r1/actions/pause",
+        expect.objectContaining({ method: "POST" }),
+      );
+    });
+
+    it("resumeRun posts to the resume endpoint", async () => {
+      await api.resumeRun("r1");
+      expect(global.fetch).toHaveBeenCalledWith(
+        "/api/runs/r1/actions/resume",
+        expect.objectContaining({ method: "POST" }),
+      );
+    });
+
+    it("retryStage posts to the retry endpoint", async () => {
+      await api.retryStage("r1");
+      expect(global.fetch).toHaveBeenCalledWith(
+        "/api/runs/r1/actions/retry",
+        expect.objectContaining({ method: "POST" }),
+      );
+    });
+
+    it("getActiveProcesses with no runId omits the query string", async () => {
+      await api.getActiveProcesses();
+      expect(global.fetch).toHaveBeenCalledWith("/api/processes", expect.anything());
+    });
+
+    it("getActiveProcesses with a runId appends it as a query param", async () => {
+      await api.getActiveProcesses("r1");
+      expect(global.fetch).toHaveBeenCalledWith("/api/processes?runId=r1", expect.anything());
+    });
+
+    it("getProcessOutput calls the process output endpoint", async () => {
+      await api.getProcessOutput("p1");
+      expect(global.fetch).toHaveBeenCalledWith("/api/processes/p1/output", expect.anything());
+    });
+
+    it("fetchPendingIssues calls the linear pending endpoint", async () => {
+      await api.fetchPendingIssues();
+      expect(global.fetch).toHaveBeenCalledWith("/api/linear/pending", expect.anything());
+    });
+
+    it("ingestIssues posts the issue ids to the linear ingest endpoint", async () => {
+      await api.ingestIssues(["a", "b"]);
+      expect(global.fetch).toHaveBeenCalledWith(
+        "/api/linear/ingest",
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({ issueIds: ["a", "b"] }),
+        }),
+      );
+    });
+
+    it("answerQuestions posts answers to the answer-questions endpoint", async () => {
+      const answers = [{ questionId: "q1", answer: "yes" }];
+      await api.answerQuestions("r1", answers);
+      expect(global.fetch).toHaveBeenCalledWith(
+        "/api/runs/r1/actions/answer-questions",
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({ answers }),
+        }),
+      );
+    });
+
+    it("sendChatMessage posts the message to the chat endpoint", async () => {
+      await api.sendChatMessage("r1", "hello");
+      expect(global.fetch).toHaveBeenCalledWith(
+        "/api/runs/r1/chat",
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({ message: "hello" }),
+        }),
+      );
+    });
+  });
 });
