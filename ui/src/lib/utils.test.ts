@@ -7,7 +7,8 @@ describe("cn", () => {
   });
 
   it("drops falsy values from conditional classes", () => {
-    expect(cn("a", false && "b", undefined, null, "c")).toBe("a c");
+    const showB = false;
+    expect(cn("a", showB && "b", undefined, null, "c")).toBe("a c");
   });
 
   it("merges conflicting tailwind utilities, keeping the last one", () => {
