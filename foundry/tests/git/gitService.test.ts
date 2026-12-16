@@ -334,6 +334,15 @@ describe("GitService", () => {
   });
 
   describe("buildWorktreeDirName", () => {
+    it("stops accumulating slug words once the next word would exceed the max length", () => {
+      expect(
+        buildWorktreeDirName(
+          "abcdefgh",
+          "pry-999-superlongwordthatisverylong-second-third-fourth",
+        ),
+      ).toBe("run-abcdefgh-pry-999-superlongwordthatisverylong");
+    });
+
     it("appends the linear issue id and the first slug words", () => {
       expect(
         buildWorktreeDirName(
@@ -433,5 +442,18 @@ describe("GitService", () => {
         "Failed to remove worktree (best-effort cleanup)",
       );
     });
+  });
+});
+
+describe("GitError", () => {
+  it("formats the message using the cause's Error message when the cause is an Error", () => {
+    const err = new GitError("push", "/tmp/repo", new Error("non-fast-forward"));
+    expect(err.name).toBe("GitError");
+    expect(err.message).toBe("git push failed in /tmp/repo: non-fast-forward");
+  });
+
+  it("formats the message using String(cause) when the cause is not an Error", () => {
+    const err = new GitError("push", "/tmp/repo", "connection reset");
+    expect(err.message).toBe("git push failed in /tmp/repo: connection reset");
   });
 });
