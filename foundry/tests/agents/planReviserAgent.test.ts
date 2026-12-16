@@ -103,7 +103,7 @@ function buildPlanReviserAgent() {
     logger as never,
   );
 
-  return { agent, getPrompt: () => capturedPrompt };
+  return { agent, logger, getPrompt: () => capturedPrompt };
 }
 
 describe("PlanReviserAgent.run() relatedContext rendering", () => {
@@ -149,5 +149,36 @@ describe("PlanReviserAgent.run() relatedContext rendering", () => {
     expect(prompt).not.toContain("BEGIN BACKGROUND CONTEXT");
     expect(prompt).not.toContain("Background: Related Linear Context");
     expect(prompt).not.toContain("{{relatedContextSection}}");
+  });
+});
+
+describe("PlanReviserAgent.run() operatorNote rendering", () => {
+  it("renders the Operator Note section into the prompt when options.operatorNote is provided", async () => {
+    const { agent, getPrompt, logger } = buildPlanReviserAgent();
+    const bundle = makeTaskBundle();
+
+    await agent.run(makePlan(), makePlanReview(), bundle, "run-1", {
+      operatorNote: "UNIQUE_OPERATOR_NOTE_MARKER",
+    });
+
+    const prompt = getPrompt();
+    expect(prompt).toContain("## Operator Note");
+    expect(prompt).toContain("UNIQUE_OPERATOR_NOTE_MARKER");
+    expect(prompt).toContain("reviewer findings");
+
+    const startLog = logger.info.mock.calls.find(
+      (c: unknown[]) => c[1] === "Starting plan reviser agent (Claude CLI, boss mode)",
+    );
+    expect((startLog?.[0] as Record<string, unknown> | undefined)?.hasOperatorNote).toBe(true);
+  });
+
+  it("omits the Operator Note section when options.operatorNote is absent", async () => {
+    const { agent, getPrompt } = buildPlanReviserAgent();
+    const bundle = makeTaskBundle();
+
+    await agent.run(makePlan(), makePlanReview(), bundle, "run-1");
+
+    const prompt = getPrompt();
+    expect(prompt).not.toContain("## Operator Note");
   });
 });

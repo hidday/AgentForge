@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor, act } from "@testing-library/react";
+import { render, screen, waitFor, act, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Artifact } from "@/api/client.ts";
 
@@ -44,6 +44,49 @@ const RUN_ID = "run-1";
 describe("ChatPanel", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // jsdom does not implement scrollIntoView by default (the component
+    // feature-detects it), so most tests exercise the "not a function" branch
+    // of that check implicitly. A dedicated test below stubs it to exercise
+    // the opposite branch.
+    delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+  });
+
+  it("calls scrollIntoView on the bottom anchor when the message count changes, if the browser supports it", () => {
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    const artifacts: Artifact[] = [
+      makeArtifact("user", "Hello", "a1", "2024-01-01T00:00:01Z"),
+    ];
+    render(<ChatPanel runId={RUN_ID} artifacts={artifacts} />);
+    expect(HTMLElement.prototype.scrollIntoView).toHaveBeenCalledWith({ behavior: "smooth" });
+  });
+
+  it("does not throw when scrollIntoView is unavailable on the anchor element", () => {
+    const artifacts: Artifact[] = [
+      makeArtifact("user", "Hello", "a1", "2024-01-01T00:00:01Z"),
+    ];
+    expect(() => render(<ChatPanel runId={RUN_ID} artifacts={artifacts} />)).not.toThrow();
+  });
+
+  it("collapses the message list when the header is clicked, and reopens on a second click", async () => {
+    render(<ChatPanel runId={RUN_ID} artifacts={[]} />);
+    expect(screen.getByText(/No messages yet/i)).toBeDefined();
+
+    await userEvent.click(screen.getByText("Chat with Agent"));
+    expect(screen.queryByText(/No messages yet/i)).toBeNull();
+
+    await userEvent.click(screen.getByText("Chat with Agent"));
+    expect(screen.getByText(/No messages yet/i)).toBeDefined();
+  });
+
+  it("does not submit when the form is submitted with only whitespace input", () => {
+    const { container } = render(<ChatPanel runId={RUN_ID} artifacts={[]} />);
+    const input = screen.getByPlaceholderText(/ask the agent/i) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "   " } });
+
+    const form = container.querySelector("form")!;
+    fireEvent.submit(form);
+
+    expect(mockApi.sendChatMessage).not.toHaveBeenCalled();
   });
 
   it("renders 'No messages yet' empty state when artifacts array is empty", () => {
@@ -196,6 +239,36 @@ describe("ChatPanel", () => {
 
     // No message should appear in the list — only artifact-derived messages render
     expect(screen.queryByText("Hello")).toBeNull();
+  });
+
+  it("renders an empty string for a ChatMessage artifact whose payload has no content field", () => {
+    const artifacts: Artifact[] = [
+      {
+        id: "a1",
+        runId: "run-1",
+        type: "ChatMessage",
+        version: 1,
+        payloadJson: { role: "user" },
+        rawText: "",
+        createdAt: "2024-01-01T00:00:01Z",
+      },
+    ];
+    const { container } = render(<ChatPanel runId={RUN_ID} artifacts={artifacts} />);
+    const bubble = container.querySelector(".whitespace-pre-wrap");
+    expect(bubble?.textContent).toBe("");
+  });
+
+  it("falls back to a generic error message when sendChatMessage rejects with a non-Error value", async () => {
+    mockApi.sendChatMessage.mockRejectedValue("offline");
+
+    render(<ChatPanel runId={RUN_ID} artifacts={[]} />);
+    const input = screen.getByPlaceholderText(/ask the agent/i);
+    await userEvent.type(input, "Question");
+    await userEvent.click(screen.getByRole("button", { name: /send/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Chat request failed")).toBeDefined();
+    });
   });
 
   it("shows inline error message and does not add any message to the list on API error", async () => {

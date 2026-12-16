@@ -31,4 +31,13 @@ describe("agentModels", () => {
     expect(resolveAgentModel("plan-reviewer", env)).toBe("gpt-5.6-sol");
     expect(resolveAgentModel("reviewer", env)).toBe("gpt-5.6-sol");
   });
+
+  it("throws for a stage with no known tier (defensive exhaustiveness guard)", () => {
+    // Every real Stage value maps to a tier, so this can only happen if an
+    // unrecognized stage slips through type checking (e.g. from untyped JSON).
+    const bogusStage = "not-a-real-stage" as unknown as Parameters<typeof tierForStage>[0];
+
+    expect(tierForStage(bogusStage)).toBeUndefined();
+    expect(() => resolveAgentModel(bogusStage, env)).toThrow("Unknown agent model tier: undefined");
+  });
 });

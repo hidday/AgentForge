@@ -183,6 +183,17 @@ describe("ExecutorAgent.run()", () => {
     expect(githubClient.createDraftPR).toHaveBeenCalledTimes(1);
   });
 
+  it("treats isRetry as true when only existingPR (no existingBranch) is set", async () => {
+    const { agent, logger } = buildAgent();
+
+    await agent.run(makePlan(), makeTaskBundle(), "run-1", { existingPR: 999 });
+
+    const startLog = logger.info.mock.calls.find(
+      (c: unknown[]) => c[1] === "Starting executor agent",
+    );
+    expect((startLog?.[0] as Record<string, unknown> | undefined)?.isRetry).toBe(true);
+  });
+
   it("reuses an existing PR number on retry instead of creating a new draft", async () => {
     const { agent, githubClient } = buildAgent();
 
@@ -193,6 +204,33 @@ describe("ExecutorAgent.run()", () => {
 
     expect(result.prNumber).toBe(555);
     expect(githubClient.createDraftPR).not.toHaveBeenCalled();
+  });
+
+  it("injects the operator note section into the user prompt when an operatorNote is provided", async () => {
+    const { agent, getUserPrompt, logger } = buildAgent();
+
+    await agent.run(makePlan(), makeTaskBundle(), "run-1", undefined, {
+      operatorNote: "UNIQUE_OPERATOR_NOTE_MARKER",
+    });
+
+    const userPrompt = getUserPrompt();
+    expect(userPrompt).toContain("## Operator Note");
+    expect(userPrompt).toContain("UNIQUE_OPERATOR_NOTE_MARKER");
+    expect(userPrompt).toContain("high-priority clarification");
+
+    const startLog = logger.info.mock.calls.find(
+      (c: unknown[]) => c[1] === "Starting executor agent",
+    );
+    expect((startLog?.[0] as Record<string, unknown> | undefined)?.hasOperatorNote).toBe(true);
+  });
+
+  it("omits the operator note section when no operatorNote is provided", async () => {
+    const { agent, getUserPrompt } = buildAgent();
+
+    await agent.run(makePlan(), makeTaskBundle(), "run-1");
+
+    const userPrompt = getUserPrompt();
+    expect(userPrompt).not.toContain("## Operator Note");
   });
 
   it("logs the score and executionVersion in the completion event", async () => {
