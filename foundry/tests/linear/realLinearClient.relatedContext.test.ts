@@ -209,6 +209,78 @@ describe("RealLinearClient.getRelatedContext", () => {
     expect(ctx.blockers[0].id).toBe("blocker-id");
   });
 
+  it("logs a warning and drops a blocker whose relation.issue rejects, without failing the whole call", async () => {
+    const goodBlocker = makeFakeIssue({ id: "blocker-ok", identifier: "PRY-102" });
+    const focus = makeFakeIssue({
+      id: "focus-id",
+      parent: Promise.resolve(null),
+      inverseRelations: () =>
+        Promise.resolve({
+          nodes: [
+            { id: "rel-bad", type: "blocks", issue: Promise.reject(new Error("fetch failed")) },
+            { id: "rel-good", type: "blocks", issue: Promise.resolve(goodBlocker) },
+          ],
+        }),
+    });
+
+    issuesById.set("focus-id", focus);
+    issuesById.set("blocker-ok", goodBlocker);
+
+    const logger = makeLogger();
+    const clientWithLogger = new RealLinearClient("test-key", logger as never);
+    (clientWithLogger as unknown as { sdk: { issue: (id: string) => Promise<FakeIssue> } }).sdk = {
+      issue: (id: string) => {
+        const found = issuesById.get(id);
+        if (!found) throw new Error(`Fake SDK: issue ${id} not seeded`);
+        return Promise.resolve(found);
+      },
+    };
+
+    const ctx = await clientWithLogger.getRelatedContext("focus-id");
+
+    expect(ctx.blockers).toHaveLength(1);
+    expect(ctx.blockers[0].id).toBe("blocker-ok");
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ relationId: "rel-bad", focusIssueId: "focus-id" }),
+      "Failed to hydrate blocker issue from relation",
+    );
+  });
+
+  it("treats a nullish inverseRelations connection as having no blockers", async () => {
+    const focus = makeFakeIssue({
+      id: "focus-id",
+      parent: Promise.resolve(null),
+      inverseRelations: () => Promise.resolve(null as unknown as { nodes: never[] }),
+    });
+
+    issuesById.set("focus-id", focus);
+
+    const ctx = await client.getRelatedContext("focus-id");
+
+    expect(ctx.blockers).toEqual([]);
+  });
+
+  it("defaults a related issue's labels to an empty array and state to Unknown when nullish", async () => {
+    const parent = makeFakeIssue({
+      id: "parent-id",
+      identifier: "PRY-100",
+      labels: () => Promise.resolve(null as unknown as { nodes: never[] }),
+      state: Promise.resolve(null),
+    });
+    const focus = makeFakeIssue({
+      id: "focus-id",
+      parent: Promise.resolve(parent),
+    });
+
+    issuesById.set("focus-id", focus);
+    issuesById.set("parent-id", parent);
+
+    const ctx = await client.getRelatedContext("focus-id");
+
+    expect(ctx.parent?.labels).toEqual([]);
+    expect(ctx.parent?.state).toBe("Unknown");
+  });
+
   it("treats null description as empty string", async () => {
     const parent = makeFakeIssue({
       id: "parent-id",
