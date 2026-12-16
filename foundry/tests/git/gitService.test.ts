@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtempSync, writeFileSync, rmSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -181,6 +181,136 @@ describe("GitService", () => {
 
       await svc.removeWorktree(repoPath, result.worktreePath);
     });
+
+    it("removes a pre-existing worktree at the deterministic path before recreating it", async () => {
+      const warnSpy = vi.fn();
+      const spyLogger = { ...noopLogger, warn: warnSpy };
+      const svc2 = new GitService(spyLogger);
+
+      const runId = "11111111-2222-3333-4444-555555555555";
+      const branchName = "hidday/pry-200-path-collision";
+      const shortId = runId.slice(0, 8);
+      const dirName = buildWorktreeDirName(shortId, branchName);
+      const deterministicPath = join(repoPath, ".worktrees", dirName);
+
+      // Pre-create a worktree at the exact path setupRunWorktree will compute,
+      // on an unrelated branch, to simulate a leftover from a crashed run.
+      await svc2.createWorktree(repoPath, deterministicPath, "leftover-branch", "main");
+      expect(existsSync(deterministicPath)).toBe(true);
+
+      const result = await svc2.setupRunWorktree(repoPath, runId, "main", branchName);
+
+      expect(result.worktreePath).toBe(deterministicPath);
+      expect(await svc2.currentBranch(result.worktreePath)).toBe(branchName);
+      expect(warnSpy).toHaveBeenCalledWith(
+        { worktreePath: deterministicPath },
+        "Worktree path already exists, removing first",
+      );
+
+      await svc2.removeWorktree(repoPath, result.worktreePath);
+    });
+
+    it("warns when origin/<branch> already exists on the remote before resetting it", async () => {
+      const warnSpy = vi.fn();
+      const spyLogger = { ...noopLogger, warn: warnSpy };
+      const svc2 = new GitService(spyLogger);
+
+      const branchName = "hidday/pry-201-remote-exists";
+      // Push the branch to the bare "origin" remote first, so setupRunWorktree's
+      // internal fetch picks up a matching origin/<branch> ref.
+      git(["checkout", "-b", branchName], repoPath);
+      git(["push", "origin", branchName], repoPath);
+      git(["checkout", "main"], repoPath);
+
+      const runId = "66666666-7777-8888-9999-aaaaaaaaaaaa";
+      const result = await svc2.setupRunWorktree(repoPath, runId, "main", branchName);
+
+      expect(existsSync(result.worktreePath)).toBe(true);
+      expect(await svc2.currentBranch(result.worktreePath)).toBe(branchName);
+      expect(warnSpy).toHaveBeenCalledWith(
+        { repoPath, branchName },
+        expect.stringContaining("origin/<branch> already exists"),
+      );
+
+      await svc2.removeWorktree(repoPath, result.worktreePath);
+    });
+  });
+
+  describe("push / commitAndPush", () => {
+    let bareDir: string;
+
+    beforeEach(() => {
+      bareDir = mkdtempSync(join(tmpdir(), "gitservice-push-bare-"));
+      git(["clone", "--bare", repoPath, bareDir], tmpdir());
+      git(["remote", "add", "origin", bareDir], repoPath);
+    });
+
+    afterEach(() => {
+      rmSync(bareDir, { recursive: true, force: true });
+    });
+
+    it("push() pushes the current branch to origin and sets upstream tracking", async () => {
+      git(["checkout", "-b", "push-me"], repoPath);
+      writeFileSync(join(repoPath, "push-file.txt"), "content");
+      git(["add", "."], repoPath);
+      git(["commit", "-m", "pushable commit"], repoPath);
+
+      await svc.push(repoPath, "push-me");
+
+      const remoteBranches = git(["branch"], bareDir);
+      expect(remoteBranches).toContain("push-me");
+    });
+
+    it("push() throws GitError when origin rejects the push (non-fast-forward)", async () => {
+      git(["checkout", "-b", "conflict-branch"], repoPath);
+      writeFileSync(join(repoPath, "a.txt"), "a");
+      git(["add", "."], repoPath);
+      git(["commit", "-m", "first"], repoPath);
+      await svc.push(repoPath, "conflict-branch");
+
+      // Diverge the remote so the next push from repoPath is non-fast-forward.
+      const otherClone = mkdtempSync(join(tmpdir(), "gitservice-other-clone-"));
+      git(["clone", bareDir, otherClone], tmpdir());
+      git(["checkout", "conflict-branch"], otherClone);
+      writeFileSync(join(otherClone, "b.txt"), "b");
+      git(["add", "."], otherClone);
+      git(["config", "user.email", "test@test.com"], otherClone);
+      git(["config", "user.name", "Test"], otherClone);
+      git(["commit", "-m", "diverging commit"], otherClone);
+      git(["push", "origin", "conflict-branch"], otherClone);
+      rmSync(otherClone, { recursive: true, force: true });
+
+      writeFileSync(join(repoPath, "c.txt"), "c");
+      git(["add", "."], repoPath);
+      git(["commit", "-m", "local commit that will conflict"], repoPath);
+
+      await expect(svc.push(repoPath, "conflict-branch")).rejects.toThrow(GitError);
+    });
+
+    it("commitAndPush() asserts the branch, commits all changes, and pushes to origin", async () => {
+      git(["checkout", "-b", "combo-branch"], repoPath);
+      writeFileSync(join(repoPath, "combo.txt"), "combo content");
+
+      await svc.commitAndPush(repoPath, "combo-branch", "[AI] combo commit");
+
+      const log = git(["log", "--oneline"], repoPath);
+      expect(log).toContain("combo commit");
+      expect(await svc.hasChanges(repoPath)).toBe(false);
+      const remoteBranches = git(["branch"], bareDir);
+      expect(remoteBranches).toContain("combo-branch");
+    });
+
+    it("commitAndPush() throws BranchMismatchError without pushing when checked out on the wrong branch", async () => {
+      git(["checkout", "-b", "actual-branch"], repoPath);
+      writeFileSync(join(repoPath, "mismatch.txt"), "content");
+
+      await expect(
+        svc.commitAndPush(repoPath, "expected-branch", "[AI] should not land"),
+      ).rejects.toThrow(BranchMismatchError);
+
+      const remoteBranches = git(["branch"], bareDir);
+      expect(remoteBranches).not.toContain("expected-branch");
+    });
   });
 
   describe("findWorktreeForBranch", () => {
@@ -252,6 +382,56 @@ describe("GitService", () => {
   describe("error handling", () => {
     it("throws GitError for invalid repo path", async () => {
       await expect(svc.currentBranch("/nonexistent")).rejects.toThrow(GitError);
+    });
+
+    it("fetch() throws GitError when there is no 'origin' remote configured", async () => {
+      await expect(svc.fetch(repoPath)).rejects.toThrow(GitError);
+      await expect(svc.fetch(repoPath)).rejects.toThrow(/fetch failed/);
+    });
+
+    it("createWorktree() throws GitError when the start point does not exist", async () => {
+      const wtPath = join(repoPath, ".worktrees", "bad-startpoint");
+      await expect(
+        svc.createWorktree(repoPath, wtPath, "doomed-branch", "origin/does-not-exist"),
+      ).rejects.toThrow(GitError);
+      expect(existsSync(wtPath)).toBe(false);
+    });
+
+    it("findWorktreeForBranch() throws GitError for an invalid repo path", async () => {
+      await expect(svc.findWorktreeForBranch("/nonexistent", "main")).rejects.toThrow(GitError);
+    });
+
+    it("hasChanges() throws GitError for an invalid repo path", async () => {
+      await expect(svc.hasChanges("/nonexistent")).rejects.toThrow(GitError);
+    });
+
+    it("commitAll() throws GitError when the underlying git command fails", async () => {
+      await expect(svc.commitAll("/nonexistent", "msg")).rejects.toThrow(GitError);
+    });
+
+    it("pruneWorktrees() swallows the error and logs a warning instead of throwing", async () => {
+      const warnSpy = vi.fn();
+      const spyLogger = { ...noopLogger, warn: warnSpy };
+      const svc2 = new GitService(spyLogger);
+
+      await expect(svc2.pruneWorktrees("/nonexistent")).resolves.toBeUndefined();
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ repoPath: "/nonexistent" }),
+        "Failed to prune worktrees (best-effort cleanup)",
+      );
+    });
+
+    it("removeWorktree() swallows the error and logs a warning instead of throwing", async () => {
+      const warnSpy = vi.fn();
+      const spyLogger = { ...noopLogger, warn: warnSpy };
+      const svc2 = new GitService(spyLogger);
+
+      const neverCreatedPath = join(repoPath, ".worktrees", "never-created");
+      await expect(svc2.removeWorktree(repoPath, neverCreatedPath)).resolves.toBeUndefined();
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ repoPath, worktreePath: neverCreatedPath }),
+        "Failed to remove worktree (best-effort cleanup)",
+      );
     });
   });
 });

@@ -86,6 +86,24 @@ describe("buildChatSystemPrompt", () => {
     expect(result).toContain("Plan summary");
   });
 
+  it("includes open questions in the Current Plan section when present (string and object forms)", () => {
+    const planArtifact = makeArtifact({
+      type: "Plan",
+      version: 1,
+      payloadJson: {
+        summary: "Plan with open questions",
+        openQuestions: [
+          "Plain string question?",
+          { id: "q1", question: "Structured question?", requiredForExecution: true },
+        ],
+      },
+    });
+    const result = buildChatSystemPrompt(makeRun(), [planArtifact]);
+    expect(result).toContain("**Open Questions:**");
+    expect(result).toContain("Plain string question?");
+    expect(result).toContain(JSON.stringify({ id: "q1", question: "Structured question?", requiredForExecution: true }));
+  });
+
   it("includes human answers section when HumanAnswers artifact present", () => {
     const artifact = makeArtifact({
       type: "HumanAnswers",
@@ -230,6 +248,84 @@ describe("buildChatSystemPrompt", () => {
     expect(result).toContain("(truncated)");
     expect(result).toContain("x".repeat(4000));
     expect(result).not.toContain("x".repeat(4001));
+  });
+
+  it("includes Plan Review Findings section when a PlanReview artifact with findings is present", () => {
+    const artifact = makeArtifact({
+      type: "PlanReview",
+      version: 1,
+      payloadJson: {
+        summary: "Plan looks mostly solid but has one gap.",
+        findings: [
+          {
+            id: "pr-1",
+            severity: "important",
+            title: "Missing rollback step",
+            details: "The plan does not cover rollback on failure.",
+          },
+        ],
+      },
+    });
+    const result = buildChatSystemPrompt(makeRun(), [artifact]);
+    expect(result).toContain("## Plan Review Findings");
+    expect(result).toContain("Plan looks mostly solid but has one gap.");
+    expect(result).toContain("[important] Missing rollback step");
+    expect(result).toContain("(pr-1)");
+    expect(result).toContain("The plan does not cover rollback on failure.");
+  });
+
+  it("omits Plan Review Findings section when the PlanReview artifact has no summary and no findings", () => {
+    const artifact = makeArtifact({
+      type: "PlanReview",
+      version: 1,
+      payloadJson: {},
+    });
+    const result = buildChatSystemPrompt(makeRun(), [artifact]);
+    expect(result).not.toContain("## Plan Review Findings");
+  });
+
+  it("omits Plan Review Findings section when no PlanReview artifact is present", () => {
+    const result = buildChatSystemPrompt(makeRun(), []);
+    expect(result).not.toContain("## Plan Review Findings");
+  });
+
+  it("includes Code Review Findings section when a Review artifact with findings is present", () => {
+    const artifact = makeArtifact({
+      type: "Review",
+      version: 1,
+      payloadJson: {
+        summary: "Implementation is solid with one blocker.",
+        findings: [
+          {
+            id: "rev-1",
+            severity: "blocker",
+            title: "Null pointer risk",
+            details: "foo can be null when bar is unset.",
+          },
+        ],
+      },
+    });
+    const result = buildChatSystemPrompt(makeRun(), [artifact]);
+    expect(result).toContain("## Code Review Findings");
+    expect(result).toContain("Implementation is solid with one blocker.");
+    expect(result).toContain("[blocker] Null pointer risk");
+    expect(result).toContain("(rev-1)");
+    expect(result).toContain("foo can be null when bar is unset.");
+  });
+
+  it("omits Code Review Findings section when the Review artifact has no summary and no findings", () => {
+    const artifact = makeArtifact({
+      type: "Review",
+      version: 1,
+      payloadJson: {},
+    });
+    const result = buildChatSystemPrompt(makeRun(), [artifact]);
+    expect(result).not.toContain("## Code Review Findings");
+  });
+
+  it("omits Code Review Findings section when no Review artifact is present", () => {
+    const result = buildChatSystemPrompt(makeRun(), []);
+    expect(result).not.toContain("## Code Review Findings");
   });
 
   it("uses the Plan artifact with the highest version when multiple exist", () => {
