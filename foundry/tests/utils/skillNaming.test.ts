@@ -1,11 +1,13 @@
 import { describe, it, expect } from "vitest";
-import { isValidSkillName, normalizeSkillName, slugifySkillName } from "../../src/utils/skillNaming.js";
+import {
+  isValidSkillName,
+  normalizeSkillName,
+  slugifySkillName,
+} from "../../src/utils/skillNaming.js";
 
 describe("skillNaming", () => {
   it("slugifySkillName converts labels to kebab-case", () => {
-    expect(slugifySkillName("dev-env pause/resume tooling")).toBe(
-      "dev-env-pause-resume-tooling",
-    );
+    expect(slugifySkillName("dev-env pause/resume tooling")).toBe("dev-env-pause-resume-tooling");
   });
 
   it("isValidSkillName accepts kebab-case slugs", () => {
@@ -17,8 +19,16 @@ describe("skillNaming", () => {
     expect(normalizeSkillName("dev-env-pause-resume-footguns", "ignored")).toBe(
       "dev-env-pause-resume-footguns",
     );
-    expect(normalizeSkillName("Bad Name!", "dev-env pause/resume")).toBe(
-      "dev-env-pause-resume",
-    );
+    expect(normalizeSkillName("Bad Name!", "dev-env pause/resume")).toBe("dev-env-pause-resume");
+  });
+
+  it("slugifySkillName falls back to 'distilled-skill' when nothing survives slugification", () => {
+    expect(slugifySkillName("!!!")).toBe("distilled-skill");
+    expect(slugifySkillName("")).toBe("distilled-skill");
+  });
+
+  it("normalizeSkillName falls back through slugifySkillName's own fallback when both name and fallback are unusable", () => {
+    expect(normalizeSkillName(undefined, "!!!")).toBe("distilled-skill");
+    expect(normalizeSkillName("   ", "###")).toBe("distilled-skill");
   });
 });
