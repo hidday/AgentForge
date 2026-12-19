@@ -65,6 +65,60 @@ describe("DistilledSkillPanel", () => {
     expect(screen.getByText(/name: dev-env-pause-resume-footguns/)).toBeDefined();
   });
 
+  it("shows a loading indicator when loading is true, before checking decision/content", () => {
+    render(
+      <DistilledSkillPanel
+        distilledSkill={null}
+        distillationDecision={null}
+        loading={true}
+      />,
+    );
+
+    expect(screen.getByText(/Loading distilled skill/i)).toBeDefined();
+  });
+
+  it("shows the error message when error is set, even with a persisted decision", () => {
+    render(
+      <DistilledSkillPanel
+        distilledSkill={skill}
+        distillationDecision={decision}
+        error="Failed to load distilled skill"
+      />,
+    );
+
+    expect(screen.getByText("Failed to load distilled skill")).toBeDefined();
+    expect(screen.queryByText("Distilled Skill")).toBeNull();
+  });
+
+  it("falls all the way back to the default skill name and hides the description when every name/description field is null", () => {
+    render(
+      <DistilledSkillPanel
+        distilledSkill={null}
+        distillationDecision={{
+          shouldPersist: true,
+          reason: "",
+          taskCategory: null,
+          name: null,
+          description: null,
+          displacedSkillId: null,
+        }}
+      />,
+    );
+
+    expect(screen.getByText("distilled-skill")).toBeDefined();
+  });
+
+  it("shows the displaced skill id (truncated) when distillation displaced an existing skill", () => {
+    render(
+      <DistilledSkillPanel
+        distilledSkill={skill}
+        distillationDecision={{ ...decision, displacedSkillId: "0123456789abcdef" }}
+      />,
+    );
+
+    expect(screen.getByText(/Displaced skill: 01234567/)).toBeDefined();
+  });
+
   it("shows a fallback message when persistence succeeded but content is missing", () => {
     render(
       <DistilledSkillPanel

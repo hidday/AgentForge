@@ -127,6 +127,35 @@ describe("POST /api/runs/:id/actions/reject-plan", () => {
     expect(mockOrchestrator.rejectPlan).toHaveBeenCalledWith("run-1", undefined, "api", "iterate");
   });
 
+  it("returns 200 and passes mode='fresh' through to rejectPlan", async () => {
+    const run = makeRun();
+    const { app, mockOrchestrator } = await buildApp();
+    mockOrchestrator.rejectPlan.mockResolvedValue(run);
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/reject-plan",
+      payload: { context: "Start over", mode: "fresh" },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(mockOrchestrator.rejectPlan).toHaveBeenCalledWith("run-1", "Start over", "api", "fresh");
+  });
+
+  it("returns 400 when mode is not one of the valid values", async () => {
+    const { app } = await buildApp();
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/reject-plan",
+      payload: { mode: "bogus" },
+    });
+
+    expect(response.statusCode).toBe(400);
+    const body = JSON.parse(response.body) as { error: string };
+    expect(body.error).toBe("mode must be one of: iterate, fresh");
+  });
+
   it("returns 400 when context is not a string", async () => {
     const { app } = await buildApp();
 
@@ -154,5 +183,20 @@ describe("POST /api/runs/:id/actions/reject-plan", () => {
     expect(response.statusCode).toBe(400);
     const body = JSON.parse(response.body) as { error: string };
     expect(body.error).toBe("Invalid state transition");
+  });
+
+  it("returns 400 with a stringified message when orchestrator rejects with a non-Error value", async () => {
+    const { app, mockOrchestrator } = await buildApp();
+    mockOrchestrator.rejectPlan.mockRejectedValue("not an Error instance");
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/reject-plan",
+      payload: { context: "Some feedback" },
+    });
+
+    expect(response.statusCode).toBe(400);
+    const body = JSON.parse(response.body) as { error: string };
+    expect(body.error).toBe("not an Error instance");
   });
 });

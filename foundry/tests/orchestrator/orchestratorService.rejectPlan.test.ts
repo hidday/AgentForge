@@ -416,4 +416,224 @@ describe("OrchestratorService.rejectPlan", () => {
       expect(payload.source).toBe("linear");
     });
   });
+
+  describe("re-plan still has blocking questions after rejection", () => {
+    it("transitions to HumanClarificationNeeded and returns early without AI plan review", async () => {
+      const { deps, runRepo, eventRepo, plannerAgent, planReviewerAgent } = buildDeps();
+      const svc = new OrchestratorService(deps as never);
+
+      // Override the default happy-path transition chain: PLAN_REJECTED → Planning,
+      // then PLAN_CREATED → PlanReview, then NEEDS_HUMAN_CLARIFICATION → HumanClarificationNeeded.
+      runRepo.updateState.mockReset();
+      runRepo.updateState
+        .mockResolvedValueOnce(makeRun({ state: RunState.Planning, planVersion: 2 }))
+        .mockResolvedValueOnce(makeRun({ state: RunState.PlanReview, planVersion: 3 }))
+        .mockResolvedValueOnce(
+          makeRun({ state: RunState.HumanClarificationNeeded, planVersion: 3 }),
+        );
+
+      const planWithBlocker = makePlan({
+        planVersion: 3,
+        openQuestions: [{ id: "q1", question: "Critical?", requiredForExecution: true }],
+      });
+      plannerAgent.run.mockReset();
+      plannerAgent.run.mockResolvedValue(planWithBlocker);
+
+      const result = await svc.rejectPlan("run-1", "needs more detail", "api");
+
+      expect(planReviewerAgent.run).not.toHaveBeenCalled();
+
+      const eventTypes = (eventRepo.create as ReturnType<typeof vi.fn>).mock.calls.map(
+        (c: unknown[]) => (c[0] as { eventType: string }).eventType,
+      );
+      expect(eventTypes).toContain("NEEDS_HUMAN_CLARIFICATION");
+      expect(eventTypes).not.toContain("PLAN_REVIEW_APPROVED");
+
+      const clarificationEvent = (eventRepo.create as ReturnType<typeof vi.fn>).mock.calls.find(
+        (c: unknown[]) => (c[0] as { eventType: string }).eventType === "NEEDS_HUMAN_CLARIFICATION",
+      );
+      expect(
+        (clarificationEvent![0] as { payloadJson: Record<string, unknown> }).payloadJson,
+      ).toMatchObject({
+        blockingQuestions: [{ id: "q1", question: "Critical?" }],
+      });
+
+      expect(result.state).toBe(RunState.HumanClarificationNeeded);
+    });
+  });
+
+  describe("iterate mode with full prior context", () => {
+    it("injects previousPlan, humanAnswers, researchedAnswers, and planReviewFindings into the planner call", async () => {
+      const { deps, artifactRepo, plannerAgent } = buildDeps();
+      const svc = new OrchestratorService(deps as never);
+
+      const previousPlan = makePlan({ planVersion: 2, summary: "Old plan" });
+      const humanAnswersPayload = {
+        answers: [{ questionId: "q1", answer: "yes" }],
+        submittedAt: "2026-01-01T00:00:00Z",
+      };
+      const researchedAnswersPayload = {
+        summary: "Researched",
+        answers: [
+          {
+            questionId: "q2",
+            question: "Q2?",
+            answer: "A2",
+            confidence: "high" as const,
+          },
+        ],
+        completedAt: "2026-01-01T00:00:00Z",
+      };
+      const planReviewPayload = {
+        summary: "Review summary",
+        findings: [
+          { id: "f1", severity: "important", type: "gap", title: "Gap", details: "Missing step" },
+        ],
+      };
+
+      artifactRepo.findLatestByType.mockImplementation((_runId: string, type: string) => {
+        if (type === "Plan")
+          return Promise.resolve(
+            makeArtifact({ type: "Plan", version: previousPlan.planVersion, payloadJson: previousPlan }),
+          );
+        if (type === "HumanAnswers")
+          return Promise.resolve(makeArtifact({ type: "HumanAnswers", payloadJson: humanAnswersPayload }));
+        if (type === "ResearchedAnswers")
+          return Promise.resolve(
+            makeArtifact({ type: "ResearchedAnswers", payloadJson: researchedAnswersPayload }),
+          );
+        if (type === "PlanReview")
+          return Promise.resolve(makeArtifact({ type: "PlanReview", payloadJson: planReviewPayload }));
+        return Promise.resolve(null);
+      });
+
+      await svc.rejectPlan("run-1", "feedback text", "api");
+
+      expect(plannerAgent.run).toHaveBeenCalledWith(
+        expect.anything(),
+        "run-1",
+        expect.objectContaining({
+          previousPlan,
+          humanAnswers: humanAnswersPayload.answers,
+          researchedAnswers: researchedAnswersPayload.answers,
+          planReviewFindings: {
+            summary: planReviewPayload.summary,
+            findings: planReviewPayload.findings,
+          },
+        }),
+      );
+    });
+  });
+
+  describe("skill retrieval during re-planning", () => {
+    it("queries agentSkillRepo using the issue title/description and records SKILL_INJECTION when skills are found", async () => {
+      const agentSkillRepo = {
+        findTopKByRelevance: vi.fn().mockResolvedValue([
+          {
+            id: "skill-1",
+            repoSlug: "test-repo",
+            name: "Skill One",
+            description: null,
+            taskCategory: "auth",
+            skillMarkdown: "# Skill",
+            utilityScore: 1,
+            lastUsedAt: new Date(),
+          },
+        ]),
+        incrementSuccess: vi.fn(),
+        incrementFailure: vi.fn(),
+        archiveIfLowUtility: vi.fn(),
+      };
+      const { deps, runRepo, eventRepo, plannerAgent } = buildDeps({ agentSkillRepo });
+      const svc = new OrchestratorService(deps as never);
+
+      const planningRunWithIssueMeta = makeRun({
+        state: RunState.Planning,
+        planVersion: 2,
+        linearIssueTitle: "Fix the login bug",
+        linearIssueDescription: "Users cannot log in when using SSO",
+      });
+      // Override the PLAN_REJECTED resolution so the run carries issue metadata
+      // (retrieveSkillsForPlanning reads it from the just-transitioned run).
+      runRepo.updateState.mockReset();
+      runRepo.updateState
+        .mockResolvedValueOnce(planningRunWithIssueMeta) // PLAN_REJECTED
+        .mockResolvedValueOnce(makeRun({ state: RunState.PlanReview, planVersion: 3 })) // PLAN_CREATED
+        .mockResolvedValueOnce(makeRun({ state: RunState.AwaitingPlanApproval, planVersion: 3 })); // PLAN_REVIEW_APPROVED
+
+      await svc.rejectPlan("run-1", "feedback", "api");
+
+      expect(agentSkillRepo.findTopKByRelevance).toHaveBeenCalledWith(
+        "test-repo",
+        expect.stringContaining("Fix the login bug"),
+        expect.any(Number),
+      );
+
+      const injectionEvent = (eventRepo.create as ReturnType<typeof vi.fn>).mock.calls.find(
+        (c: unknown[]) => (c[0] as { eventType: string }).eventType === "SKILL_INJECTION",
+      );
+      expect(injectionEvent).toBeDefined();
+      expect((injectionEvent![0] as { payloadJson: unknown }).payloadJson).toEqual({
+        skillIds: ["skill-1"],
+      });
+
+      expect(plannerAgent.run).toHaveBeenCalledWith(
+        expect.anything(),
+        "run-1",
+        expect.objectContaining({
+          priorSkills: [expect.objectContaining({ id: "skill-1" })],
+        }),
+      );
+    });
+
+    it("does not record a SKILL_INJECTION event when no skills are found (and tolerates a missing issue title/description)", async () => {
+      const agentSkillRepo = {
+        findTopKByRelevance: vi.fn().mockResolvedValue([]),
+        incrementSuccess: vi.fn(),
+        incrementFailure: vi.fn(),
+        archiveIfLowUtility: vi.fn(),
+      };
+      const { deps, eventRepo } = buildDeps({ agentSkillRepo });
+      const svc = new OrchestratorService(deps as never);
+
+      await svc.rejectPlan("run-1", "feedback", "api");
+
+      // Default run has no linearIssueTitle/linearIssueDescription -- the query
+      // must still be built (falling back to empty strings) without throwing.
+      expect(agentSkillRepo.findTopKByRelevance).toHaveBeenCalled();
+
+      const injectionEvent = (eventRepo.create as ReturnType<typeof vi.fn>).mock.calls.find(
+        (c: unknown[]) => (c[0] as { eventType: string }).eventType === "SKILL_INJECTION",
+      );
+      expect(injectionEvent).toBeUndefined();
+    });
+  });
+
+  describe("fresh mode", () => {
+    it("skips loading prior replan context and labels the rejection/comment as 'fresh'", async () => {
+      const { deps, artifactRepo, plannerAgent, linearClient } = buildDeps();
+      const svc = new OrchestratorService(deps as never);
+
+      await svc.rejectPlan("run-1", "start over", "api", "fresh");
+
+      // No previousPlan/humanAnswers/researchedAnswers should be injected in fresh mode,
+      // since loadReplanContext is only invoked for mode === "iterate".
+      expect(plannerAgent.run).toHaveBeenCalledWith(
+        expect.anything(),
+        "run-1",
+        expect.not.objectContaining({ previousPlan: expect.anything() }),
+      );
+
+      const commentCall = (linearClient.postComment as ReturnType<typeof vi.fn>).mock.calls.find(
+        (call: unknown[]) => typeof call[1] === "string" && (call[1] as string).includes("Plan rejected"),
+      );
+      expect(commentCall![1]).toBe("Plan rejected (fresh) with feedback: start over\nReplanning...");
+
+      const rejectionCall = (artifactRepo.create as ReturnType<typeof vi.fn>).mock.calls.find(
+        (call: unknown[]) => (call[0] as { type: string }).type === "RejectionContext",
+      );
+      const payload = (rejectionCall![0] as { payloadJson: RejectionContextPayload }).payloadJson;
+      expect(payload.mode).toBe("fresh");
+    });
+  });
 });

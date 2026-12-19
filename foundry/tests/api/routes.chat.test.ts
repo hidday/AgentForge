@@ -290,6 +290,62 @@ describe("POST /api/runs/:id/chat", () => {
     expect(mockArtifactRepo.create).not.toHaveBeenCalled();
   });
 
+  it("falls back to the base repo dir when the worktree under it was removed", async () => {
+    const baseDir = mkdtempSync(join(tmpdir(), "routes-chat-base-"));
+    const run = makeRun();
+    run.workingDirectory = join(baseDir, ".worktrees", "run-1");
+    const { app, mockRunRepo, mockClaudeCodeRunner } = await buildApp();
+    mockRunRepo.findById.mockResolvedValue(run);
+
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/chat",
+      payload: { message: "Hello?" },
+    });
+
+    expect(res.statusCode).toBe(200);
+    const [input] = mockClaudeCodeRunner!.chatRun.mock.calls[0] as [{ workingDirectory: string }];
+    expect(input.workingDirectory).toBe(baseDir);
+  });
+
+  it("returns 422 when the working directory cannot be found at all", async () => {
+    const run = makeRun();
+    run.workingDirectory = "/no/such/directory-for-routes-chat-test";
+    const { app, mockRunRepo, mockClaudeCodeRunner } = await buildApp();
+    mockRunRepo.findById.mockResolvedValue(run);
+
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/chat",
+      payload: { message: "Hello?" },
+    });
+
+    expect(res.statusCode).toBe(422);
+    expect(res.json()).toEqual({
+      error: "Working directory not found — the repository may have been removed",
+    });
+    expect(mockClaudeCodeRunner!.chatRun).not.toHaveBeenCalled();
+  });
+
+  it("returns 500 when chatRun rejects with a non-Error value", async () => {
+    const run = makeRun();
+    const { app, mockRunRepo } = await buildApp({
+      runnerOverride: {
+        chatRun: vi.fn().mockRejectedValue("subprocess exploded"),
+      },
+    });
+    mockRunRepo.findById.mockResolvedValue(run);
+
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/chat",
+      payload: { message: "Hello?" },
+    });
+
+    expect(res.statusCode).toBe(500);
+    expect(res.json()).toEqual({ error: "Chat request failed" });
+  });
+
   it("chatRun receives input that does NOT include --dangerously-skip-permissions", async () => {
     // This test verifies the filtering requirement at the route level.
     // The actual filtering happens in ClaudeCodeRunner.chatRun(); here we

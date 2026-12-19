@@ -141,6 +141,46 @@ describe("PlannerAgent.run()", () => {
     });
   });
 
+  describe("planReviewFindings injection", () => {
+    it("renders the AI Plan Review Findings section when planReviewFindings is provided", async () => {
+      const { agent, getPrompt } = buildPlannerAgent();
+      const bundle = makeTaskBundle();
+
+      await agent.run(bundle, "run-1", {
+        planReviewFindings: {
+          summary: "Plan mostly sound, one gap found.",
+          findings: [
+            {
+              id: "pf1",
+              severity: "important",
+              title: "No malformed-JSON handling",
+              details: "Add a step for Fastify body-parser failures.",
+            },
+          ],
+        },
+      });
+
+      const prompt = getPrompt();
+      expect(prompt).toContain("## AI Plan Review Findings (from previous plan)");
+      expect(prompt).toContain("**Review Summary:** Plan mostly sound, one gap found.");
+      expect(prompt).toContain(
+        "- **[important] No malformed-JSON handling** (pf1): Add a step for Fastify body-parser failures.",
+      );
+      expect(prompt).toContain("Incorporate these findings into the revised plan where appropriate.");
+    });
+
+    it("omits the AI Plan Review Findings section when planReviewFindings is absent", async () => {
+      const { agent, getPrompt } = buildPlannerAgent();
+      const bundle = makeTaskBundle();
+
+      await agent.run(bundle, "run-1");
+
+      const prompt = getPrompt();
+      expect(prompt).not.toContain("## AI Plan Review Findings");
+      expect(prompt).not.toContain("{{planReviewSection}}");
+    });
+  });
+
   describe("humanAnswers and humanFeedback coexistence", () => {
     it("renders both humanAnswersSection and humanFeedbackSection when both are provided", async () => {
       const { agent, getPrompt } = buildPlannerAgent();
@@ -302,6 +342,134 @@ describe("PlannerAgent.run()", () => {
       expect(prompt).not.toContain("BEGIN BACKGROUND CONTEXT");
       expect(prompt).not.toContain("Background: Related Linear Context");
       expect(prompt).not.toContain("{{relatedContextSection}}");
+    });
+  });
+
+  describe("previousPlan injection", () => {
+    it("renders the previously rejected plan with steps, risks, assumptions and open questions", async () => {
+      const { agent, getPrompt } = buildPlannerAgent();
+      const bundle = makeTaskBundle();
+
+      await agent.run(bundle, "run-1", {
+        previousPlan: {
+          planVersion: 2,
+          summary: "Old plan summary",
+          requirementsTraceability: "Traceability",
+          assumptions: ["Postgres is already configured"],
+          openQuestions: [
+            { id: "q1", question: "Strip or reject unknown fields?", requiredForExecution: true },
+            { id: "q2", question: "Optional naming convention?", requiredForExecution: false },
+          ],
+          risks: ["Breaking existing clients"],
+          steps: [{ id: "s1", title: "Old step", description: "Do the old thing" }],
+          testPlan: "Run the old test plan",
+          confidence: 0.75,
+        },
+      });
+
+      const prompt = getPrompt();
+      expect(prompt).toContain("## Previously Rejected Plan (v2)");
+      expect(prompt).toContain("**Summary:** Old plan summary");
+      expect(prompt).toContain("**Confidence:** 75%");
+      expect(prompt).toContain("1. **Old step** (s1): Do the old thing");
+      expect(prompt).toContain("**Risks:**");
+      expect(prompt).toContain("Breaking existing clients");
+      expect(prompt).toContain("**Assumptions:**");
+      expect(prompt).toContain("Postgres is already configured");
+      expect(prompt).toContain("**Open Questions:**");
+      expect(prompt).toContain("Strip or reject unknown fields?");
+      expect(prompt).toContain("*(blocks execution)*");
+      expect(prompt).toContain("- [q2] Optional naming convention?\n");
+      expect(prompt).toContain("**Test Plan:** Run the old test plan");
+      expect(prompt).toContain("Preserve the parts that are still valid");
+    });
+
+    it("omits risks/assumptions/open-questions sub-sections when their arrays are empty", async () => {
+      const { agent, getPrompt } = buildPlannerAgent();
+      const bundle = makeTaskBundle();
+
+      await agent.run(bundle, "run-1", {
+        previousPlan: {
+          planVersion: 1,
+          summary: "Minimal old plan",
+          requirementsTraceability: "",
+          assumptions: [],
+          openQuestions: [],
+          risks: [],
+          steps: [{ id: "s1", title: "Only step", description: "Do it" }],
+          testPlan: "Run tests",
+          confidence: 0.5,
+        },
+      });
+
+      const prompt = getPrompt();
+      expect(prompt).toContain("## Previously Rejected Plan (v1)");
+      expect(prompt).not.toContain("**Risks:**");
+      expect(prompt).not.toContain("**Assumptions:**");
+      expect(prompt).not.toContain("**Open Questions:**");
+    });
+
+    it("omits the previously-rejected-plan section when previousPlan is not provided", async () => {
+      const { agent, getPrompt } = buildPlannerAgent();
+      const bundle = makeTaskBundle();
+
+      await agent.run(bundle, "run-1");
+
+      const prompt = getPrompt();
+      expect(prompt).not.toContain("## Previously Rejected Plan");
+      expect(prompt).not.toContain("{{previousPlanSection}}");
+    });
+  });
+
+  describe("priorSkills injection", () => {
+    it("renders prior skills with a name+description heading and a bare taskCategory heading", async () => {
+      const { agent, getPrompt } = buildPlannerAgent();
+      const bundle = makeTaskBundle();
+
+      await agent.run(bundle, "run-1", {
+        priorSkills: [
+          {
+            id: "skill-1",
+            repoSlug: "test-repo",
+            name: "auth-middleware",
+            description: "Use when adding JWT auth middleware.",
+            taskCategory: "auth middleware",
+            skillMarkdown: "Use JWT with RS256.",
+            utilityScore: 0.8,
+            lastUsedAt: new Date(),
+          },
+          {
+            id: "skill-2",
+            repoSlug: "test-repo",
+            name: null,
+            description: null,
+            taskCategory: "database migration",
+            skillMarkdown: "Run migrations in a transaction.",
+            utilityScore: 0.6,
+            lastUsedAt: new Date(),
+          },
+        ],
+      });
+
+      const prompt = getPrompt();
+      expect(prompt).toContain("## Prior Skills from Similar Tasks");
+      expect(prompt).toContain("### auth-middleware (auth middleware)");
+      expect(prompt).toContain("Use when adding JWT auth middleware.");
+      expect(prompt).toContain("Use JWT with RS256.");
+      expect(prompt).toContain("### database migration");
+      expect(prompt).not.toContain("### database migration (database migration)");
+      expect(prompt).toContain("Run migrations in a transaction.");
+    });
+
+    it("omits the prior skills section when priorSkills is not provided", async () => {
+      const { agent, getPrompt } = buildPlannerAgent();
+      const bundle = makeTaskBundle();
+
+      await agent.run(bundle, "run-1");
+
+      const prompt = getPrompt();
+      expect(prompt).not.toContain("## Prior Skills from Similar Tasks");
+      expect(prompt).not.toContain("{{priorSkillsSection}}");
     });
   });
 });

@@ -21,4 +21,13 @@ describe("skillNaming", () => {
       "dev-env-pause-resume",
     );
   });
+
+  it("slugifySkillName falls back to 'distilled-skill' when the input has no alphanumeric characters", () => {
+    expect(slugifySkillName("!!! ---")).toBe("distilled-skill");
+    expect(slugifySkillName("")).toBe("distilled-skill");
+  });
+
+  it("normalizeSkillName falls back to the generated slug when the fallback itself has no alphanumeric characters", () => {
+    expect(normalizeSkillName(undefined, "!!!")).toBe("distilled-skill");
+  });
 });

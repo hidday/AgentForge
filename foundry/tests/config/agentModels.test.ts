@@ -31,4 +31,12 @@ describe("agentModels", () => {
     expect(resolveAgentModel("plan-reviewer", env)).toBe("gpt-5.6-sol");
     expect(resolveAgentModel("reviewer", env)).toBe("gpt-5.6-sol");
   });
+
+  it("throws for a stage with no registered tier", () => {
+    // Reachable if Stage's enum ever grows a member without a STAGE_TIERS
+    // entry; simulate that drift with an `as Stage` cast rather than relying
+    // on the type system, since valid Stage values always have a tier.
+    const unknownStage = "unknown-future-stage" as import("../../src/schemas/cliProtocol.js").Stage;
+    expect(() => resolveAgentModel(unknownStage, env)).toThrow(/Unknown agent model tier/);
+  });
 });

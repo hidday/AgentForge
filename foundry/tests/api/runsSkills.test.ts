@@ -124,6 +124,59 @@ describe("GET /api/runs/:id/skills", () => {
     vi.clearAllMocks();
   });
 
+  it("returns 400 when runId is empty", async () => {
+    const { app } = await buildApp({ events: [] });
+
+    const response = await app.inject({ method: "GET", url: "/api/runs//skills" });
+
+    expect(response.statusCode).toBe(400);
+    expect(JSON.parse(response.body)).toEqual({ error: "runId is required" });
+  });
+
+  it("defaults skillIds to [] when a SKILL_INJECTION event payload omits it", async () => {
+    const events = [
+      {
+        id: "event-1",
+        runId: "run-1",
+        eventType: "SKILL_INJECTION",
+        source: "orchestrator",
+        payloadJson: {},
+        createdAt: new Date(),
+      },
+    ];
+
+    const { app } = await buildApp({ events });
+
+    const response = await app.inject({ method: "GET", url: "/api/runs/run-1/skills" });
+
+    expect(response.statusCode).toBe(200);
+    const body = response.json() as { injectedSkills: unknown[] };
+    expect(body.injectedSkills).toEqual([]);
+  });
+
+  it("defaults shouldPersist to false and reason to '' when a SKILL_DISTILLATION payload omits them", async () => {
+    const events = [
+      {
+        id: "event-1",
+        runId: "run-1",
+        eventType: "SKILL_DISTILLATION",
+        source: "distillation-agent",
+        payloadJson: {},
+        createdAt: new Date(),
+      },
+    ];
+
+    const { app } = await buildApp({ events });
+
+    const response = await app.inject({ method: "GET", url: "/api/runs/run-1/skills" });
+
+    expect(response.statusCode).toBe(200);
+    const body = response.json() as {
+      distillationDecision: { shouldPersist: boolean; reason: string } | null;
+    };
+    expect(body.distillationDecision).toMatchObject({ shouldPersist: false, reason: "" });
+  });
+
   describe("(j) Nominal case: SKILL_INJECTION and SKILL_DISTILLATION events present", () => {
     it("returns correct injectedSkills array and full distillationDecision", async () => {
       const skill1 = makeSkill("skill-id-1");

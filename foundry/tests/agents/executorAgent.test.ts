@@ -183,6 +183,23 @@ describe("ExecutorAgent.run()", () => {
     expect(githubClient.createDraftPR).toHaveBeenCalledTimes(1);
   });
 
+  it("treats an existingPR-only retry (no existingBranch) as a retry and reuses the PR", async () => {
+    const { agent, githubClient, logger } = buildAgent();
+
+    const result = await agent.run(makePlan(), makeTaskBundle(), "run-1", {
+      existingPR: 777,
+    });
+
+    expect(result.prNumber).toBe(777);
+    expect(githubClient.createDraftPR).not.toHaveBeenCalled();
+
+    const startLog = logger.info.mock.calls.find(
+      (c: unknown[]) => c[1] === "Starting executor agent",
+    );
+    const payload = startLog?.[0] as Record<string, unknown> | undefined;
+    expect(payload?.isRetry).toBe(true);
+  });
+
   it("reuses an existing PR number on retry instead of creating a new draft", async () => {
     const { agent, githubClient } = buildAgent();
 
@@ -207,5 +224,44 @@ describe("ExecutorAgent.run()", () => {
     const payload = completionLog?.[0] as Record<string, unknown> | undefined;
     expect(payload?.score).toBe(0.42);
     expect(payload?.executionVersion).toBe(1);
+  });
+
+  it("injects the operator note into the user prompt when provided", async () => {
+    let capturedPrompt = "";
+    const agentRunner = {
+      run: vi.fn().mockImplementation(async (_runtime: unknown, opts: { prompt: string }) => {
+        capturedPrompt = opts.prompt;
+        return { raw: "raw executor transcript", parsed: { payload: makeReport() } };
+      }),
+    };
+    const artifactRepo = { create: vi.fn().mockResolvedValue({ id: "artifact-new" }) };
+    const githubClient = { createDraftPR: vi.fn().mockResolvedValue(101) };
+    const gitService = { commitAndPush: vi.fn().mockResolvedValue(undefined) };
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
+
+    const agent = new ExecutorAgent(
+      agentRunner as never,
+      artifactRepo as never,
+      githubClient as never,
+      gitService as never,
+      logger as never,
+    );
+
+    await agent.run(makePlan(), makeTaskBundle(), "run-1", undefined, {
+      operatorNote: "Please double-check the auth flow.",
+    });
+
+    expect(capturedPrompt).toContain("## Operator Note");
+    expect(capturedPrompt).toContain("Please double-check the auth flow.");
+    expect(capturedPrompt).toContain("high-priority clarification");
+  });
+
+  it("omits the operator note section when no note is provided", async () => {
+    const { agent, agentRunner } = buildAgent();
+
+    await agent.run(makePlan(), makeTaskBundle(), "run-1");
+
+    const call = agentRunner.run.mock.calls[0] as [unknown, { prompt: string }];
+    expect(call[1].prompt).not.toContain("## Operator Note");
   });
 });

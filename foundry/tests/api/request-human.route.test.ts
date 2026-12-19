@@ -4,7 +4,10 @@ import { registerApiRoutes } from "../../src/api/routes.js";
 import { RunState } from "../../src/domain/runState.js";
 import { RunEvent } from "../../src/domain/runEvent.js";
 
-function makeRun(state = RunState.AwaitingPlanApproval) {
+function makeRun(
+  state = RunState.AwaitingPlanApproval,
+  overrides: Record<string, unknown> = {},
+) {
   return {
     id: "run-1",
     linearIssueId: "LIN-1",
@@ -26,6 +29,7 @@ function makeRun(state = RunState.AwaitingPlanApproval) {
     latestArtifactVersion: 1,
     createdAt: new Date(),
     updatedAt: new Date(),
+    ...overrides,
   };
 }
 
@@ -37,13 +41,16 @@ interface BuildAppOptions {
     slack: { attempted: boolean; ok: boolean; error?: string };
     email: { attempted: boolean; ok: boolean; error?: string };
   }>;
+  runOverrides?: Record<string, unknown>;
+  runNotFound?: boolean;
+  omitRouteOptions?: boolean;
 }
 
 async function buildApp(opts: BuildAppOptions = {}) {
-  const run = makeRun();
+  const run = makeRun(RunState.AwaitingPlanApproval, opts.runOverrides);
 
   const mockRunRepo = {
-    findById: vi.fn().mockResolvedValue(run),
+    findById: vi.fn().mockResolvedValue(opts.runNotFound ? null : run),
     findAll: vi.fn(),
   };
   const mockArtifactRepo = {
@@ -101,15 +108,17 @@ async function buildApp(opts: BuildAppOptions = {}) {
     mockEmitter as never,
     mockProcessRunner as never,
     undefined,
-    {
-      notificationService: notificationService as never,
-      uiBaseUrl: "http://localhost:5173",
-      debounceHours: 6,
-    },
+    opts.omitRouteOptions
+      ? { notificationService: notificationService as never }
+      : {
+          notificationService: notificationService as never,
+          uiBaseUrl: "http://localhost:5173",
+          debounceHours: 6,
+        },
   );
   await app.ready();
 
-  return { app, mockEventRepo, sendHumanRequest };
+  return { app, mockEventRepo, sendHumanRequest, run };
 }
 
 describe("POST /api/runs/:id/actions/request-human", () => {
@@ -213,6 +222,71 @@ describe("POST /api/runs/:id/actions/request-human", () => {
       url: "/api/runs/run-1/actions/request-human",
       payload: { reason: "plan_ambiguous", summary: "Different reason" },
     });
+    expect(response.statusCode).toBe(200);
+    expect(JSON.parse(response.body).debounced).toBe(false);
+    expect(sendHumanRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns 404 when the run is not found", async () => {
+    const { app } = await buildApp({ runNotFound: true });
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/unknown-run/actions/request-human",
+      payload: { reason: "plan_ambiguous", summary: "hi" },
+    });
+
+    expect(response.statusCode).toBe(404);
+    expect(JSON.parse(response.body)).toEqual({ error: "Run not found" });
+  });
+
+  it("falls back to default uiBaseUrl and debounceHours when not configured", async () => {
+    const { app, sendHumanRequest } = await buildApp({ omitRouteOptions: true });
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/request-human",
+      payload: { reason: "plan_ambiguous", summary: "Default options test" },
+    });
+
+    expect(response.statusCode).toBe(200);
+    const payload = sendHumanRequest.mock.calls[0][0] as { runUrl: string };
+    expect(payload.runUrl).toBe("http://localhost:5173/runs/run-1");
+  });
+
+  it("falls back to undefined linearIssue.identifier when the run has none", async () => {
+    const { app, sendHumanRequest } = await buildApp({
+      runOverrides: { linearIssueIdentifier: null },
+    });
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/request-human",
+      payload: { reason: "plan_ambiguous", summary: "No identifier on run" },
+    });
+
+    expect(response.statusCode).toBe(200);
+    const payload = sendHumanRequest.mock.calls[0][0] as {
+      linearIssue: { identifier?: string };
+    };
+    expect(payload.linearIssue.identifier).toBeUndefined();
+  });
+
+  it("does not debounce events of a different type, and does debounce only within the window", async () => {
+    const oldTs = new Date(Date.now() - 7 * 60 * 60 * 1000); // 7h ago, outside the 6h default window
+    const { app, sendHumanRequest } = await buildApp({
+      existingEvents: [
+        { eventType: "PLAN_CREATED", createdAt: new Date(), payloadJson: { reason: "plan_ambiguous" } },
+        { eventType: RunEvent.HUMAN_REQUESTED, createdAt: oldTs, payloadJson: { reason: "plan_ambiguous" } },
+      ],
+    });
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/runs/run-1/actions/request-human",
+      payload: { reason: "plan_ambiguous", summary: "Should not debounce" },
+    });
+
     expect(response.statusCode).toBe(200);
     expect(JSON.parse(response.body).debounced).toBe(false);
     expect(sendHumanRequest).toHaveBeenCalledTimes(1);
