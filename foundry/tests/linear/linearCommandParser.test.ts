@@ -64,5 +64,16 @@ describe("parseLinearCommand", () => {
       const result = parseLinearCommand("/unknown-command");
       expect(result).toEqual({ type: "unknown", raw: "/unknown-command" });
     });
+
+    it("matches a non-reject-plan command even with trailing text on the same line", () => {
+      const result = parseLinearCommand("/approve-plan looks good to me");
+      expect(result).toEqual({ type: "approve-plan" });
+    });
+
+    it("parses '/run-ai', '/re-review', and '/resume-ai'", () => {
+      expect(parseLinearCommand("/run-ai")).toEqual({ type: "run-ai" });
+      expect(parseLinearCommand("/re-review")).toEqual({ type: "re-review" });
+      expect(parseLinearCommand("/resume-ai")).toEqual({ type: "resume-ai" });
+    });
   });
 });
