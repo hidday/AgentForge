@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { transition, getValidEvents } from "../../src/orchestrator/stateMachine.js";
 import { RunState } from "../../src/domain/runState.js";
 import { RunEvent } from "../../src/domain/runEvent.js";
+import { StateTransitionError } from "../../src/utils/errors.js";
 
 describe("stateMachine - clarification transitions", () => {
   it("HumanClarificationNeeded + CLARIFICATION_PROVIDED → Planning", () => {
@@ -39,5 +40,35 @@ describe("stateMachine - clarification transitions", () => {
     const validEvents = getValidEvents(RunState.Failed);
     expect(validEvents).toHaveLength(1);
     expect(validEvents).toContain(RunEvent.RESET_TO_TODO);
+  });
+});
+
+describe("stateMachine - invalid transitions", () => {
+  it("throws StateTransitionError for a state with no transitions at all (Done)", () => {
+    expect(() => transition(RunState.Done, RunEvent.RUN_REQUESTED)).toThrow(StateTransitionError);
+    try {
+      transition(RunState.Done, RunEvent.RUN_REQUESTED);
+    } catch (err) {
+      expect(err).toBeInstanceOf(StateTransitionError);
+      const e = err as StateTransitionError;
+      expect(e.fromState).toBe(RunState.Done);
+      expect(e.event).toBe(RunEvent.RUN_REQUESTED);
+      expect(e.message).toBe('No transition from state "Done" for event "RUN_REQUESTED"');
+    }
+  });
+
+  it("throws StateTransitionError for a known state but an event not registered for it", () => {
+    expect(() => transition(RunState.Todo, RunEvent.HUMAN_APPROVED)).toThrow(StateTransitionError);
+    try {
+      transition(RunState.Todo, RunEvent.HUMAN_APPROVED);
+    } catch (err) {
+      const e = err as StateTransitionError;
+      expect(e.fromState).toBe(RunState.Todo);
+      expect(e.event).toBe(RunEvent.HUMAN_APPROVED);
+    }
+  });
+
+  it("getValidEvents returns an empty array for a state with no outgoing transitions", () => {
+    expect(getValidEvents(RunState.Done)).toEqual([]);
   });
 });

@@ -86,6 +86,73 @@ describe("buildChatSystemPrompt", () => {
     expect(result).toContain("Plan summary");
   });
 
+  it("includes open questions in the plan section when present", () => {
+    const planArtifact = makeArtifact({
+      type: "Plan",
+      version: 1,
+      payloadJson: {
+        summary: "Plan summary",
+        steps: [],
+        openQuestions: [{ id: "q1", question: "Which provider?", requiredForExecution: true }],
+      },
+    });
+    const result = buildChatSystemPrompt(makeRun(), [planArtifact]);
+    expect(result).toContain("**Open Questions:**");
+    expect(result).toContain("Which provider?");
+  });
+
+  it("stringifies a non-string open question entry", () => {
+    const planArtifact = makeArtifact({
+      type: "Plan",
+      version: 1,
+      payloadJson: { summary: "s", steps: [], openQuestions: [{ weird: "shape" }] },
+    });
+    const result = buildChatSystemPrompt(makeRun(), [planArtifact]);
+    expect(result).toContain('{"weird":"shape"}');
+  });
+
+  it("includes plan review findings when a PlanReview artifact is present", () => {
+    const planReviewArtifact = makeArtifact({
+      type: "PlanReview",
+      version: 1,
+      payloadJson: {
+        summary: "Needs tightening",
+        findings: [{ id: "f1", severity: "blocker", title: "Missing validation", details: "add checks" }],
+      },
+    });
+    const result = buildChatSystemPrompt(makeRun(), [planReviewArtifact]);
+    expect(result).toContain("## Plan Review Findings");
+    expect(result).toContain("Needs tightening");
+    expect(result).toContain("[blocker] Missing validation");
+  });
+
+  it("omits the plan review findings section when summary and findings are both empty", () => {
+    const planReviewArtifact = makeArtifact({ type: "PlanReview", version: 1, payloadJson: {} });
+    const result = buildChatSystemPrompt(makeRun(), [planReviewArtifact]);
+    expect(result).not.toContain("## Plan Review Findings");
+  });
+
+  it("includes code review findings when a Review artifact is present", () => {
+    const reviewArtifact = makeArtifact({
+      type: "Review",
+      version: 1,
+      payloadJson: {
+        summary: "Looks mostly good",
+        findings: [{ id: "f1", severity: "important", title: "Null check", details: "add guard" }],
+      },
+    });
+    const result = buildChatSystemPrompt(makeRun(), [reviewArtifact]);
+    expect(result).toContain("## Code Review Findings");
+    expect(result).toContain("Looks mostly good");
+    expect(result).toContain("[important] Null check");
+  });
+
+  it("omits the code review findings section when summary and findings are both empty", () => {
+    const reviewArtifact = makeArtifact({ type: "Review", version: 1, payloadJson: {} });
+    const result = buildChatSystemPrompt(makeRun(), [reviewArtifact]);
+    expect(result).not.toContain("## Code Review Findings");
+  });
+
   it("includes human answers section when HumanAnswers artifact present", () => {
     const artifact = makeArtifact({
       type: "HumanAnswers",
