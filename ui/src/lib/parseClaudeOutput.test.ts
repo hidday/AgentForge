@@ -385,4 +385,101 @@ describe("parseClaudeOutput – edge cases", () => {
     const result = parseClaudeOutput(raw);
     expect(result).toEqual<ParsedBlock[]>([{ type: "text", content: "Hello world" }]);
   });
+
+  it("skips a non-object item inside a content array", () => {
+    const line = JSON.stringify({ content: ["a plain string entry", { type: "text", text: "hi" }] });
+    expect(parseClaudeOutput(line)).toEqual<ParsedBlock[]>([{ type: "text", content: "hi" }]);
+  });
+
+  it("stringifies a non-string, non-null tool_result content object", () => {
+    const line = JSON.stringify({
+      content: [{ type: "tool_result", content: { foo: "bar" } }],
+    });
+    const result = parseClaudeOutput(line);
+    expect(result).toEqual<ParsedBlock[]>([
+      { type: "tool_result", content: JSON.stringify({ foo: "bar" }), isError: false },
+    ]);
+  });
+
+  it("coerces a missing (undefined) tool_result content to an empty string", () => {
+    const line = JSON.stringify({ content: [{ type: "tool_result", is_error: false }] });
+    const result = parseClaudeOutput(line);
+    expect(result).toEqual<ParsedBlock[]>([{ type: "tool_result", content: "", isError: false }]);
+  });
+
+  it("formatToolInput returns an empty string for a non-object tool input", () => {
+    const line = JSON.stringify({ content: [{ type: "tool_use", name: "Noop", input: "not-an-object" }] });
+    const result = parseClaudeOutput(line);
+    expect(result).toEqual<ParsedBlock[]>([{ type: "tool_use", content: "", toolName: "Noop" }]);
+  });
+
+  it("formatToolInput picks the path field when present", () => {
+    const line = JSON.stringify({
+      content: [{ type: "tool_use", name: "Read", input: { path: "/tmp/file.txt" } }],
+    });
+    const result = parseClaudeOutput(line);
+    expect(result[0]).toEqual({ type: "tool_use", content: "/tmp/file.txt", toolName: "Read" });
+  });
+
+  it("truncates a long tool input content field to 200 chars with an ellipsis", () => {
+    const longContent = "x".repeat(250);
+    const line = JSON.stringify({
+      content: [{ type: "tool_use", name: "Write", input: { content: longContent } }],
+    });
+    const result = parseClaudeOutput(line);
+    expect((result[0] as { content: string }).content).toBe("x".repeat(200) + "…");
+  });
+
+  it("truncates a long JSON-stringified tool input summary to 200 chars with an ellipsis", () => {
+    const line = JSON.stringify({
+      content: [
+        {
+          type: "tool_use",
+          name: "Unusual",
+          input: { somewhatLongFieldName: "x".repeat(250) },
+        },
+      ],
+    });
+    const result = parseClaudeOutput(line);
+    const content = (result[0] as { content: string }).content;
+    expect(content.endsWith("…")).toBe(true);
+    expect(content.length).toBe(201);
+  });
+
+  it("produces no block for a top-level JSON value that parses but isn't an object (e.g. a bare number)", () => {
+    expect(parseClaudeOutput("42")).toEqual([]);
+  });
+
+  it("ignores a null tool_use_result (neither string nor usable object)", () => {
+    const line = JSON.stringify({ tool_use_result: null });
+    expect(parseClaudeOutput(line)).toEqual([]);
+  });
+
+  it("ignores a content_block_start whose block type isn't tool_use", () => {
+    const line = JSON.stringify({
+      type: "content_block_start",
+      content_block: { type: "text", text: "" },
+    });
+    expect(parseClaudeOutput(line)).toEqual([]);
+  });
+
+  it("ignores an unrecognized entry type inside a content array", () => {
+    const line = JSON.stringify({ content: [{ type: "image", source: "..." }] });
+    expect(parseClaudeOutput(line)).toEqual([]);
+  });
+
+  it("formatToolInput returns a short content field unchanged (no truncation)", () => {
+    const line = JSON.stringify({
+      content: [{ type: "tool_use", name: "Write", input: { content: "short text" } }],
+    });
+    const result = parseClaudeOutput(line);
+    expect(result[0]).toEqual({ type: "tool_use", content: "short text", toolName: "Write" });
+  });
+
+  it("drops a non-JSON fragment that carries null stop_reason/stop_sequence noise", () => {
+    // Simulates an SSE chunk boundary splitting a JSON line mid-object, so the
+    // fragment fails JSON.parse but is still recognizable metadata noise.
+    const fragment = '  "stop_reason": null, "stop_sequence": null }';
+    expect(parseClaudeOutput(fragment)).toEqual([]);
+  });
 });

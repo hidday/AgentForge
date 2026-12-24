@@ -251,4 +251,39 @@ describe("OpenQuestionsPanel", () => {
     );
     expect(container.firstChild).toBeNull();
   });
+
+  it("omits an optional question left blank from the submitted payload", async () => {
+    mockApi.answerQuestions.mockResolvedValue({ ok: true, run: {} });
+    render(
+      <OpenQuestionsPanel
+        questions={[requiredQuestion, optionalQuestion]}
+        runId="run-1"
+      />,
+    );
+
+    const textboxes = screen.getAllByRole("textbox");
+    await userEvent.type(textboxes[0]!, "Answer to required");
+    // Leave the optional textarea blank.
+
+    await userEvent.click(screen.getByRole("button", { name: /submit answers/i }));
+
+    await waitFor(() => expect(mockApi.answerQuestions).toHaveBeenCalled());
+    expect(mockApi.answerQuestions).toHaveBeenCalledWith("run-1", [
+      { questionId: "q1", answer: "Answer to required" },
+    ]);
+  });
+
+  it("falls back to a generic error message when the rejection isn't an Error instance", async () => {
+    mockApi.answerQuestions.mockRejectedValue("plain string failure");
+
+    render(<OpenQuestionsPanel questions={[requiredQuestion]} runId="run-1" />);
+
+    const textarea = screen.getAllByRole("textbox")[0] as HTMLTextAreaElement;
+    await userEvent.type(textarea, "My answer");
+    await userEvent.click(screen.getByRole("button", { name: /submit answers/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toBe("Failed to submit answers");
+    });
+  });
 });
