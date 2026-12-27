@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor, act } from "@testing-library/react";
+import { render, screen, waitFor, act, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Artifact } from "@/api/client.ts";
 
@@ -212,6 +212,80 @@ describe("ChatPanel", () => {
 
     // No message should have been added to the list
     expect(screen.queryByText("Failing question")).toBeNull();
+  });
+
+  it("falls back to an empty string when a ChatMessage artifact has no content", () => {
+    const artifacts: Artifact[] = [
+      {
+        id: "a1",
+        runId: RUN_ID,
+        type: "ChatMessage",
+        version: 1,
+        payloadJson: { role: "user" },
+        rawText: "",
+        createdAt: "2024-01-01T00:00:01Z",
+      },
+    ];
+    render(<ChatPanel runId={RUN_ID} artifacts={artifacts} />);
+
+    // One message bubble is rendered (not the empty state) with empty text content.
+    expect(screen.queryByText(/No messages yet/i)).toBeNull();
+    const badge = screen.getByText("1"); // message count badge in the header
+    expect(badge).toBeDefined();
+  });
+
+  it("calls scrollIntoView on the bottom anchor when it is available", () => {
+    const scrollIntoViewMock = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoViewMock;
+
+    const artifacts: Artifact[] = [
+      makeArtifact("user", "Hi", "a1", "2024-01-01T00:00:01Z"),
+    ];
+    render(<ChatPanel runId={RUN_ID} artifacts={artifacts} />);
+
+    expect(scrollIntoViewMock).toHaveBeenCalledWith({ behavior: "smooth" });
+  });
+
+  it("does not submit when the input is only whitespace, even if the form is submitted directly", async () => {
+    render(<ChatPanel runId={RUN_ID} artifacts={[]} />);
+    const input = screen.getByPlaceholderText(/ask the agent/i) as HTMLInputElement;
+    await userEvent.type(input, "   ");
+
+    const form = input.closest("form")!;
+    fireEvent.submit(form);
+
+    expect(mockApi.sendChatMessage).not.toHaveBeenCalled();
+  });
+
+  it("shows the generic fallback error message when sendChatMessage rejects with a non-Error reason", async () => {
+    mockApi.sendChatMessage.mockRejectedValue("network down");
+
+    render(<ChatPanel runId={RUN_ID} artifacts={[]} />);
+    const input = screen.getByPlaceholderText(/ask the agent/i);
+    await userEvent.type(input, "Failing question");
+    await userEvent.click(screen.getByRole("button", { name: /send/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Chat request failed/i)).toBeDefined();
+    });
+  });
+
+  it("clicking the header collapses and re-expands the panel", async () => {
+    const artifacts: Artifact[] = [
+      makeArtifact("user", "Collapsible message", "a1", "2024-01-01T00:00:01Z"),
+    ];
+    render(<ChatPanel runId={RUN_ID} artifacts={artifacts} />);
+
+    expect(screen.getByText("Collapsible message")).toBeDefined();
+    const header = screen.getByRole("button", { name: /chat with agent/i });
+
+    await userEvent.click(header);
+    expect(screen.queryByText("Collapsible message")).toBeNull();
+    expect(screen.queryByPlaceholderText(/ask the agent/i)).toBeNull();
+
+    await userEvent.click(header);
+    expect(screen.getByText("Collapsible message")).toBeDefined();
+    expect(screen.getByPlaceholderText(/ask the agent/i)).toBeDefined();
   });
 
   it("message list does not change from artifact-derived count when only local state changes", async () => {

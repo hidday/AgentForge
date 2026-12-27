@@ -87,7 +87,7 @@ function buildPlanReviewerAgent() {
     logger as never,
   );
 
-  return { agent, getPrompt: () => capturedPrompt };
+  return { agent, logger, getPrompt: () => capturedPrompt };
 }
 
 describe("PlanReviewerAgent.run() relatedContext rendering", () => {
@@ -145,5 +145,47 @@ describe("PlanReviewerAgent.run() relatedContext rendering", () => {
     expect(prompt).not.toContain("BEGIN BACKGROUND CONTEXT");
     expect(prompt).not.toContain("Background: Related Linear Context");
     expect(prompt).not.toContain("{{relatedContextSection}}");
+  });
+});
+
+describe("PlanReviewerAgent.run() operator note", () => {
+  it("renders the Operator Note section when options.operatorNote is provided", async () => {
+    const { agent, getPrompt } = buildPlanReviewerAgent();
+
+    await agent.run(makePlan(), makeTaskBundle(), "run-1", {
+      operatorNote: "Make sure migrations are reversible.",
+    });
+
+    const prompt = getPrompt();
+    expect(prompt).toContain("## Operator Note");
+    expect(prompt).toContain("Make sure migrations are reversible.");
+    expect(prompt).toContain("prefer `changes_requested`");
+    expect(prompt).not.toContain("{{operatorNoteSection}}");
+  });
+
+  it("omits the Operator Note section when options.operatorNote is absent", async () => {
+    const { agent, getPrompt } = buildPlanReviewerAgent();
+
+    await agent.run(makePlan(), makeTaskBundle(), "run-1");
+
+    const prompt = getPrompt();
+    expect(prompt).not.toContain("## Operator Note");
+  });
+
+  it("logs hasOperatorNote=true/false based on options.operatorNote presence", async () => {
+    const { agent, logger } = buildPlanReviewerAgent();
+
+    await agent.run(makePlan(), makeTaskBundle(), "run-1", { operatorNote: "note" });
+    let startLog = logger.info.mock.calls.find(
+      (c: unknown[]) => c[1] === "Starting plan reviewer agent (Codex CLI)",
+    );
+    expect((startLog?.[0] as Record<string, unknown>).hasOperatorNote).toBe(true);
+
+    logger.info.mockClear();
+    await agent.run(makePlan(), makeTaskBundle(), "run-1");
+    startLog = logger.info.mock.calls.find(
+      (c: unknown[]) => c[1] === "Starting plan reviewer agent (Codex CLI)",
+    );
+    expect((startLog?.[0] as Record<string, unknown>).hasOperatorNote).toBe(false);
   });
 });

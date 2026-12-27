@@ -1,6 +1,8 @@
 import { describe, it, expect, vi } from "vitest";
 import { PlannerAgent } from "../../src/agents/plannerAgent.js";
 import type { TaskBundle } from "../../src/schemas/taskBundle.js";
+import type { Plan } from "../../src/schemas/plan.js";
+import type { SkillDocument } from "../../src/domain/types.js";
 
 function makeTaskBundle(): TaskBundle {
   return {
@@ -302,6 +304,177 @@ describe("PlannerAgent.run()", () => {
       expect(prompt).not.toContain("BEGIN BACKGROUND CONTEXT");
       expect(prompt).not.toContain("Background: Related Linear Context");
       expect(prompt).not.toContain("{{relatedContextSection}}");
+    });
+  });
+
+  describe("planReviewFindings injection", () => {
+    it("renders the AI Plan Review Findings section with summary and findings when provided", async () => {
+      const { agent, getPrompt } = buildPlannerAgent();
+      const bundle = makeTaskBundle();
+
+      await agent.run(bundle, "run-1", {
+        planReviewFindings: {
+          summary: "Plan is missing error handling.",
+          findings: [
+            { id: "f1", severity: "blocker", title: "No rollback plan", details: "Add one." },
+          ],
+        },
+      });
+
+      const prompt = getPrompt();
+      expect(prompt).toContain("## AI Plan Review Findings (from previous plan)");
+      expect(prompt).toContain("**Review Summary:** Plan is missing error handling.");
+      expect(prompt).toContain("- **[blocker] No rollback plan** (f1): Add one.");
+      expect(prompt).toContain("Incorporate these findings into the revised plan");
+    });
+
+    it("omits the AI Plan Review Findings section when not provided", async () => {
+      const { agent, getPrompt } = buildPlannerAgent();
+      const bundle = makeTaskBundle();
+
+      await agent.run(bundle, "run-1");
+
+      const prompt = getPrompt();
+      expect(prompt).not.toContain("## AI Plan Review Findings");
+      expect(prompt).not.toContain("{{planReviewSection}}");
+    });
+  });
+
+  describe("previousPlan injection", () => {
+    function makePreviousPlan(overrides: Partial<Plan> = {}): Plan {
+      return {
+        planVersion: 3,
+        summary: "Previous plan summary",
+        requirementsTraceability: "",
+        assumptions: [],
+        openQuestions: [],
+        risks: [],
+        steps: [{ id: "s1", title: "Old step", description: "Old description" }],
+        testPlan: "Old test plan",
+        confidence: 0.75,
+        ...overrides,
+      };
+    }
+
+    it("renders the Previously Rejected Plan section with steps, confidence and test plan", async () => {
+      const { agent, getPrompt } = buildPlannerAgent();
+      const bundle = makeTaskBundle();
+
+      await agent.run(bundle, "run-1", { previousPlan: makePreviousPlan() });
+
+      const prompt = getPrompt();
+      expect(prompt).toContain("## Previously Rejected Plan (v3)");
+      expect(prompt).toContain("**Summary:** Previous plan summary");
+      expect(prompt).toContain("**Confidence:** 75%");
+      expect(prompt).toContain("1. **Old step** (s1): Old description");
+      expect(prompt).toContain("**Test Plan:** Old test plan");
+      expect(prompt).not.toContain("**Risks:**");
+      expect(prompt).not.toContain("**Assumptions:**");
+      expect(prompt).not.toContain("**Open Questions:**");
+    });
+
+    it("includes risks, assumptions and open questions when the previous plan has them", async () => {
+      const { agent, getPrompt } = buildPlannerAgent();
+      const bundle = makeTaskBundle();
+
+      await agent.run(bundle, "run-1", {
+        previousPlan: makePreviousPlan({
+          risks: ["Data loss risk"],
+          assumptions: ["API is stable"],
+          openQuestions: [
+            { id: "q1", question: "Which DB?", requiredForExecution: true },
+            { id: "q2", question: "Which cache?", requiredForExecution: false },
+          ],
+        }),
+      });
+
+      const prompt = getPrompt();
+      expect(prompt).toContain("**Risks:**\n- Data loss risk");
+      expect(prompt).toContain("**Assumptions:**\n- API is stable");
+      expect(prompt).toContain("**Open Questions:**");
+      expect(prompt).toContain("- [q1] Which DB? *(blocks execution)*");
+      expect(prompt).toContain("- [q2] Which cache?");
+      expect(prompt).not.toContain("Which cache? *(blocks execution)*");
+    });
+
+    it("omits the Previously Rejected Plan section when previousPlan is not provided", async () => {
+      const { agent, getPrompt } = buildPlannerAgent();
+      const bundle = makeTaskBundle();
+
+      await agent.run(bundle, "run-1");
+
+      const prompt = getPrompt();
+      expect(prompt).not.toContain("## Previously Rejected Plan");
+      expect(prompt).not.toContain("{{previousPlanSection}}");
+    });
+  });
+
+  describe("priorSkills injection", () => {
+    function makeSkill(overrides: Partial<SkillDocument> = {}): SkillDocument {
+      return {
+        id: "skill-1",
+        repoSlug: "org/repo",
+        name: "OAuth integration",
+        description: "How to wire up OAuth2 in this repo.",
+        taskCategory: "auth",
+        skillMarkdown: "Use the shared OAuth client.",
+        utilityScore: 0.9,
+        lastUsedAt: new Date("2024-01-01T00:00:00Z"),
+        ...overrides,
+      } as SkillDocument;
+    }
+
+    it("renders the Prior Skills section with name, category, description and markdown", async () => {
+      const { agent, getPrompt } = buildPlannerAgent();
+      const bundle = makeTaskBundle();
+
+      await agent.run(bundle, "run-1", { priorSkills: [makeSkill()] });
+
+      const prompt = getPrompt();
+      expect(prompt).toContain("## Prior Skills from Similar Tasks");
+      expect(prompt).toContain("### OAuth integration (auth)");
+      expect(prompt).toContain("How to wire up OAuth2 in this repo.");
+      expect(prompt).toContain("Use the shared OAuth client.");
+    });
+
+    it("falls back to the task category as the heading when the skill has no name", async () => {
+      const { agent, getPrompt } = buildPlannerAgent();
+      const bundle = makeTaskBundle();
+
+      await agent.run(bundle, "run-1", {
+        priorSkills: [makeSkill({ name: null, description: null, taskCategory: "deploy" })],
+      });
+
+      const prompt = getPrompt();
+      expect(prompt).toContain("### deploy\n");
+      expect(prompt).not.toContain("### deploy (deploy)");
+    });
+
+    it("joins multiple skill blocks with a blank line between them", async () => {
+      const { agent, getPrompt } = buildPlannerAgent();
+      const bundle = makeTaskBundle();
+
+      await agent.run(bundle, "run-1", {
+        priorSkills: [
+          makeSkill({ id: "s1", name: "Skill One", taskCategory: "a" }),
+          makeSkill({ id: "s2", name: "Skill Two", taskCategory: "b" }),
+        ],
+      });
+
+      const prompt = getPrompt();
+      expect(prompt).toContain("### Skill One (a)");
+      expect(prompt).toContain("### Skill Two (b)");
+    });
+
+    it("omits the Prior Skills section when priorSkills is empty or absent", async () => {
+      const { agent, getPrompt } = buildPlannerAgent();
+      const bundle = makeTaskBundle();
+
+      await agent.run(bundle, "run-1", { priorSkills: [] });
+
+      const prompt = getPrompt();
+      expect(prompt).not.toContain("## Prior Skills from Similar Tasks");
+      expect(prompt).not.toContain("{{priorSkillsSection}}");
     });
   });
 });

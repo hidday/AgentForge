@@ -21,4 +21,17 @@ describe("skillNaming", () => {
       "dev-env-pause-resume",
     );
   });
+
+  it("slugifySkillName falls back to 'distilled-skill' when nothing alphanumeric remains", () => {
+    expect(slugifySkillName("!!!")).toBe("distilled-skill");
+    expect(slugifySkillName("")).toBe("distilled-skill");
+  });
+
+  it("normalizeSkillName slugifies the fallback when name is undefined", () => {
+    expect(normalizeSkillName(undefined, "dev-env pause/resume")).toBe("dev-env-pause-resume");
+  });
+
+  it("normalizeSkillName slugifies the fallback when name is whitespace-only", () => {
+    expect(normalizeSkillName("   ", "dev-env pause/resume")).toBe("dev-env-pause-resume");
+  });
 });

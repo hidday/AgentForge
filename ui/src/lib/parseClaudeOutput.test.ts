@@ -340,6 +340,98 @@ describe("parseClaudeOutput – partial line noise filtering", () => {
 });
 
 // ---------------------------------------------------------------------------
+// Additional branch coverage
+// ---------------------------------------------------------------------------
+describe("parseClaudeOutput – additional branch coverage", () => {
+  it("filters a non-JSON fragment matching only the stop_reason/stop_sequence noise pattern", () => {
+    const fragment = '"content":"abc"}],"stop_reason":null,"stop_sequence":null}';
+    expect(parseClaudeOutput(fragment)).toEqual([]);
+  });
+
+  it("ignores a complete JSON line that parses to a bare primitive value", () => {
+    expect(parseClaudeOutput("42")).toEqual([]);
+    expect(parseClaudeOutput("true")).toEqual([]);
+  });
+
+  it("ignores a tool_use_result that is neither a string nor an object", () => {
+    const line = JSON.stringify({ tool_use_result: 123 });
+    expect(parseClaudeOutput(line)).toEqual([]);
+  });
+
+  it("ignores a content_block_start event whose content_block is not a tool_use", () => {
+    const line = JSON.stringify({
+      type: "content_block_start",
+      content_block: { type: "text", text: "" },
+    });
+    expect(parseClaudeOutput(line)).toEqual([]);
+  });
+
+  it("skips non-object entries within a content array", () => {
+    const line = JSON.stringify(["a string entry", 42, null, { type: "text", text: "kept" }]);
+    const result = parseClaudeOutput(line);
+    expect(result).toEqual<ParsedBlock[]>([{ type: "text", content: "kept" }]);
+  });
+
+  it("ignores content-array entries with an unrecognised type", () => {
+    const line = JSON.stringify([{ type: "thinking", text: "pondering" }]);
+    expect(parseClaudeOutput(line)).toEqual([]);
+  });
+
+  it("stringifies an object tool_result content value", () => {
+    const line = JSON.stringify([{ type: "tool_result", content: { foo: 1 }, is_error: false }]);
+    const result = parseClaudeOutput(line);
+    expect(result).toEqual<ParsedBlock[]>([
+      { type: "tool_result", content: JSON.stringify({ foo: 1 }), isError: false },
+    ]);
+  });
+
+  it("stringifies a non-string, non-object tool_result content value", () => {
+    const line = JSON.stringify([{ type: "tool_result", content: 42, is_error: false }]);
+    const result = parseClaudeOutput(line);
+    expect(result).toEqual<ParsedBlock[]>([
+      { type: "tool_result", content: "42", isError: false },
+    ]);
+  });
+
+  it("falls back to an empty string for a missing tool_result content value", () => {
+    const line = JSON.stringify([{ type: "tool_result", is_error: false }]);
+    const result = parseClaudeOutput(line);
+    expect(result).toEqual<ParsedBlock[]>([{ type: "tool_result", content: "", isError: false }]);
+  });
+
+  it("returns an empty string for tool_use input that isn't an object", () => {
+    const line = JSON.stringify({ content: [{ type: "tool_use", name: "NoInput" }] });
+    const result = parseClaudeOutput(line);
+    expect(result[0].content).toBe("");
+  });
+
+  it("falls back to the path field when no other known input fields are present", () => {
+    const line = JSON.stringify({
+      content: [{ type: "tool_use", name: "Glob", input: { path: "/tmp/dir" } }],
+    });
+    const result = parseClaudeOutput(line);
+    expect(result[0].content).toBe("/tmp/dir");
+  });
+
+  it("returns short tool-input content unmodified (no truncation ellipsis)", () => {
+    const line = JSON.stringify({
+      content: [{ type: "tool_use", name: "Write", input: { content: "short content" } }],
+    });
+    const result = parseClaudeOutput(line);
+    expect(result[0].content).toBe("short content");
+  });
+
+  it("truncates a large unrecognised-field JSON summary with an ellipsis", () => {
+    const line = JSON.stringify({
+      content: [{ type: "tool_use", name: "Custom", input: { foo: "a".repeat(250) } }],
+    });
+    const result = parseClaudeOutput(line);
+    expect(result[0].content).toHaveLength(201);
+    expect(result[0].content.endsWith("…")).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Edge cases
 // ---------------------------------------------------------------------------
 describe("parseClaudeOutput – edge cases", () => {

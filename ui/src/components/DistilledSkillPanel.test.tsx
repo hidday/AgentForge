@@ -32,6 +32,31 @@ const skill: SkillDocument = {
 };
 
 describe("DistilledSkillPanel", () => {
+  it("renders a loading indicator when loading is true", () => {
+    render(
+      <DistilledSkillPanel
+        distilledSkill={null}
+        distillationDecision={null}
+        loading
+      />,
+    );
+
+    expect(screen.getByText(/Loading distilled skill/i)).toBeDefined();
+  });
+
+  it("renders an error message when error is set, taking priority over loading content", () => {
+    render(
+      <DistilledSkillPanel
+        distilledSkill={null}
+        distillationDecision={null}
+        error="Failed to load distilled skill"
+      />,
+    );
+
+    expect(screen.getByText("Failed to load distilled skill")).toBeDefined();
+    expect(screen.queryByText(/Loading distilled skill/i)).toBeNull();
+  });
+
   it("renders nothing when distillation did not persist a skill", () => {
     const { container } = render(
       <DistilledSkillPanel
@@ -74,5 +99,67 @@ describe("DistilledSkillPanel", () => {
     );
 
     expect(screen.getByText(/content could not be loaded/i)).toBeDefined();
+  });
+
+  it("falls back to distilledSkill.taskCategory for the name when both names are null", () => {
+    render(
+      <DistilledSkillPanel
+        distilledSkill={{ ...skill, name: null, taskCategory: "fallback-category" }}
+        distillationDecision={{ ...decision, name: null, taskCategory: null, description: null }}
+      />,
+    );
+
+    expect(screen.getAllByText("fallback-category").length).toBeGreaterThan(0);
+  });
+
+  it("falls back to the default 'distilled-skill' name when no name or category is available", () => {
+    render(
+      <DistilledSkillPanel
+        distilledSkill={{
+          ...skill,
+          name: null,
+          taskCategory: undefined as unknown as string,
+        }}
+        distillationDecision={{ ...decision, name: null, taskCategory: null }}
+      />,
+    );
+
+    expect(screen.getByText("distilled-skill")).toBeDefined();
+  });
+
+  it("falls back to distillationDecision.description when distilledSkill.description is null", () => {
+    render(
+      <DistilledSkillPanel
+        distilledSkill={{ ...skill, description: null }}
+        distillationDecision={decision}
+      />,
+    );
+
+    expect(
+      screen.getAllByText(/Use when changing prysmic dev-env pause\/resume/i).length,
+    ).toBeGreaterThan(0);
+  });
+
+  it("renders without a description paragraph when no description is available anywhere", () => {
+    render(
+      <DistilledSkillPanel
+        distilledSkill={{ ...skill, description: null }}
+        distillationDecision={{ ...decision, description: null }}
+      />,
+    );
+
+    expect(screen.getByText("Distilled Skill")).toBeDefined();
+    expect(screen.queryByText(/Use when changing prysmic/i)).toBeNull();
+  });
+
+  it("renders the displaced skill id when present", () => {
+    render(
+      <DistilledSkillPanel
+        distilledSkill={skill}
+        distillationDecision={{ ...decision, displacedSkillId: "displaced-skill-id-123" }}
+      />,
+    );
+
+    expect(screen.getByText(/Displaced skill:/i).textContent).toContain("displace"); // first 8 chars of the id
   });
 });
