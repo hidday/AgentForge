@@ -430,6 +430,399 @@ describe("DistillationAgent", () => {
     });
   });
 
+  describe("(j) summarizePlan / summarizeExecution / summarizeRemediation via rich artifacts", () => {
+    it("renders field-aware summaries for valid Plan/ExecutionReport/Remediation artifacts", async () => {
+      const deps = buildDeps();
+      const planArtifact = {
+        id: "plan-artifact-1",
+        runId: "run-1",
+        type: "Plan" as const,
+        version: 1,
+        payloadJson: {
+          planVersion: 1,
+          summary: "Add JWT auth middleware.",
+          assumptions: ["Users are already authenticated via SSO"],
+          openQuestions: [],
+          risks: ["Token replay attacks"],
+          steps: Array.from({ length: 14 }, (_, i) => ({
+            id: `s${i + 1}`,
+            title: `Step ${i + 1}`,
+            description: i === 0 ? "First step has a description" : "",
+          })),
+          testPlan: "Run the auth test suite.",
+          confidence: 0.75,
+        },
+        rawText: "{}",
+        createdAt: new Date(),
+      };
+      const remediationArtifact = {
+        id: "rem-artifact-1",
+        runId: "run-1",
+        type: "Remediation" as const,
+        version: 1,
+        payloadJson: {
+          reviewId: "rev-001",
+          resolution: Array.from({ length: 17 }, (_, i) => ({
+            findingId: `f${i + 1}`,
+            status: "accepted" as const,
+            action: `Fixed finding ${i + 1}`,
+            rationale: i === 0 ? "Clear bug" : "",
+          })),
+          readyForHumanReview: true,
+          executionReport: {
+            executionVersion: 2,
+            summary: "Post-remediation.",
+            filesChanged: Array.from({ length: 45 }, (_, i) => `src/file${i}.ts`),
+            checks: {
+              lint: { status: "pass", details: "ok" },
+              typecheck: { status: "pass", details: "ok" },
+              tests: { status: "fail", details: "one flaky test" },
+            },
+            notes: Array.from({ length: 16 }, (_, i) => `Note ${i + 1}`),
+            prDraftCreated: true,
+            score: 0.9,
+            scoreRationale: "Fixed the real bug; tests mostly green.",
+          },
+        },
+        rawText: "{}",
+        createdAt: new Date(),
+      };
+
+      deps.artifactRepo.findLatestByType.mockImplementation((_runId: string, type: string) => {
+        if (type === "Plan") return Promise.resolve(planArtifact);
+        if (type === "ExecutionReport") {
+          return Promise.resolve({
+            ...planArtifact,
+            type: "ExecutionReport",
+            payloadJson: {
+              executionVersion: 1,
+              summary: "Initial implementation.",
+              filesChanged: Array.from({ length: 41 }, (_, i) => `src/exec${i}.ts`),
+              checks: {
+                lint: { status: "pass", details: "ok" },
+                typecheck: { status: "fail", details: "type error in foo.ts" },
+                tests: { status: "pass", details: "" },
+              },
+              notes: [],
+              prDraftCreated: true,
+              score: 0.6,
+              scoreRationale: "Happy path only.",
+            },
+          });
+        }
+        if (type === "Remediation") return Promise.resolve(remediationArtifact);
+        return Promise.resolve(null);
+      });
+      deps.agentRunner.run.mockResolvedValue(
+        makeDistillationOutput({ shouldPersist: false, reason: "not novel enough" }),
+      );
+
+      const agent = buildAgent(deps);
+      await agent.run("run-1", makeRun());
+
+      const call = deps.agentRunner.run.mock.calls[0] as [unknown, { prompt: string }][];
+      const userPrompt = (call as unknown as [unknown, { prompt: string }])[1].prompt;
+
+      // Plan summary: non-empty assumptions/risks, >12 steps truncation, description branch
+      expect(userPrompt).toContain("**Confidence**: 0.75");
+      expect(userPrompt).toContain("Users are already authenticated via SSO");
+      expect(userPrompt).toContain("Token replay attacks");
+      expect(userPrompt).toContain("First step has a description");
+      expect(userPrompt).toContain("…and 2 more steps");
+
+      // Execution summary: filesChanged > 40, failing check with details
+      expect(userPrompt).toContain("typecheck: fail — type error in foo.ts");
+      expect(userPrompt).toContain("…and 1 more");
+
+      // Remediation summary: resolution > 15, rationale present/absent
+      expect(userPrompt).toContain("## Remediation Summary");
+      expect(userPrompt).toContain("**Ready for human review**: true");
+      expect(userPrompt).toContain("why*: Clear bug");
+      expect(userPrompt).toContain("…and 2 more");
+    });
+
+    it("falls back to truncated JSON when Plan/Remediation payloads fail schema validation", async () => {
+      const deps = buildDeps();
+      const malformedPlanArtifact = {
+        id: "plan-bad",
+        runId: "run-1",
+        type: "Plan" as const,
+        version: 1,
+        payloadJson: { not: "a valid plan" },
+        rawText: "{}",
+        createdAt: new Date(),
+      };
+      const malformedRemediationArtifact = {
+        id: "rem-bad",
+        runId: "run-1",
+        type: "Remediation" as const,
+        version: 1,
+        payloadJson: { not: "a valid remediation" },
+        rawText: "{}",
+        createdAt: new Date(),
+      };
+      deps.artifactRepo.findLatestByType.mockImplementation((_runId: string, type: string) => {
+        if (type === "Plan") return Promise.resolve(malformedPlanArtifact);
+        if (type === "ExecutionReport") {
+          return Promise.resolve({
+            id: "exec-bad",
+            runId: "run-1",
+            type: "ExecutionReport",
+            version: 1,
+            payloadJson: { not: "a valid execution report" },
+            rawText: "{}",
+            createdAt: new Date(),
+          });
+        }
+        if (type === "Remediation") return Promise.resolve(malformedRemediationArtifact);
+        return Promise.resolve(null);
+      });
+      deps.agentRunner.run.mockResolvedValue(
+        makeDistillationOutput({ shouldPersist: false, reason: "n/a" }),
+      );
+
+      const agent = buildAgent(deps);
+      await agent.run("run-1", makeRun());
+
+      const call = deps.agentRunner.run.mock.calls[0] as unknown as [unknown, { prompt: string }];
+      const userPrompt = call[1].prompt;
+      expect(userPrompt).toContain('{"not":"a valid plan"}');
+      expect(userPrompt).toContain('{"not":"a valid execution report"}');
+      expect(userPrompt).toContain("## Remediation Summary");
+      expect(userPrompt).toContain('{"not":"a valid remediation"}');
+    });
+  });
+
+  describe("(j2) summarization helpers render '_none_' for empty collections", () => {
+    it("shows '_none_' for steps, filesChanged, and resolution when all are empty", async () => {
+      const deps = buildDeps();
+      const emptyPlanArtifact = {
+        id: "plan-empty",
+        runId: "run-1",
+        type: "Plan" as const,
+        version: 1,
+        payloadJson: {
+          planVersion: 1,
+          summary: "Trivial plan.",
+          assumptions: [],
+          openQuestions: [],
+          risks: [],
+          steps: [],
+          testPlan: "N/A",
+          confidence: 0.5,
+        },
+        rawText: "{}",
+        createdAt: new Date(),
+      };
+      const emptyRemediationArtifact = {
+        id: "rem-empty",
+        runId: "run-1",
+        type: "Remediation" as const,
+        version: 1,
+        payloadJson: {
+          reviewId: "rev-002",
+          resolution: [],
+          readyForHumanReview: false,
+          executionReport: {
+            executionVersion: 3,
+            summary: "n/a",
+            filesChanged: [],
+            checks: {
+              lint: { status: "pass", details: "" },
+              typecheck: { status: "pass", details: "" },
+              tests: { status: "pass", details: "" },
+            },
+            notes: [],
+            prDraftCreated: false,
+            score: 0.1,
+            scoreRationale: "n/a",
+          },
+        },
+        rawText: "{}",
+        createdAt: new Date(),
+      };
+      deps.artifactRepo.findLatestByType.mockImplementation((_runId: string, type: string) => {
+        if (type === "Plan") return Promise.resolve(emptyPlanArtifact);
+        if (type === "ExecutionReport") {
+          return Promise.resolve({
+            id: "exec-empty",
+            runId: "run-1",
+            type: "ExecutionReport",
+            version: 1,
+            payloadJson: {
+              executionVersion: 1,
+              summary: "n/a",
+              filesChanged: [],
+              checks: {
+                lint: { status: "pass", details: "" },
+                typecheck: { status: "pass", details: "" },
+                tests: { status: "pass", details: "" },
+              },
+              notes: [],
+              prDraftCreated: false,
+              score: 0.1,
+              scoreRationale: "n/a",
+            },
+          });
+        }
+        if (type === "Remediation") return Promise.resolve(emptyRemediationArtifact);
+        return Promise.resolve(null);
+      });
+      deps.agentRunner.run.mockResolvedValue(
+        makeDistillationOutput({ shouldPersist: false, reason: "n/a" }),
+      );
+
+      const agent = buildAgent(deps);
+      await agent.run("run-1", makeRun());
+
+      const call = deps.agentRunner.run.mock.calls[0] as unknown as [unknown, { prompt: string }];
+      const userPrompt = call[1].prompt;
+      expect(userPrompt).toContain("**Steps**:\n_none_");
+      expect(userPrompt).toContain("**Files Changed** (0):\n_none_");
+      expect(userPrompt).toContain("**Resolutions**:\n_none_");
+    });
+  });
+
+  describe("(k) task query and existing-skills summary branches", () => {
+    it("builds the task query and skills summary when title is absent and skills have no name", async () => {
+      const deps = buildDeps();
+      const run = makeRun({ linearIssueTitle: null });
+      const skillWithoutName = {
+        ...makeSkill({ taskCategory: "totally-unrelated-topic" }),
+        name: null,
+      };
+      deps.agentSkillRepo.findActiveByRepo.mockResolvedValue([skillWithoutName]);
+      deps.agentRunner.run.mockResolvedValue(
+        makeDistillationOutput({ shouldPersist: false, reason: "n/a" }),
+      );
+
+      const agent = buildAgent(deps);
+      await agent.run("run-1", run);
+
+      const call = deps.agentRunner.run.mock.calls[0] as unknown as [unknown, { prompt: string }];
+      const userPrompt = call[1].prompt;
+      expect(userPrompt).toContain("[totally-unrelated-topic] totally-unrelated-topic:");
+    });
+  });
+
+  describe("(l) LLM rejects with a non-Error value", () => {
+    it("still emits parse_error and stringifies the thrown value", async () => {
+      const deps = buildDeps();
+      deps.agentRunner.run.mockRejectedValue("a plain string rejection");
+
+      const agent = buildAgent(deps);
+      await agent.run("run-1", makeRun());
+
+      expect(deps.logger.warn).toHaveBeenCalledWith(
+        expect.objectContaining({ error: "a plain string rejection" }),
+        expect.stringContaining("Distillation LLM call failed"),
+      );
+      expect(deps.eventRepo.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          payloadJson: expect.objectContaining({ reason: "parse_error" }),
+        }),
+      );
+    });
+  });
+
+  describe("(m) shouldPersist=true but taskCategory/skillMarkdown missing or blank", () => {
+    it("skips persisting and emits reason=missing_required_skill_fields when both are blank", async () => {
+      const deps = buildDeps();
+      deps.agentRunner.run.mockResolvedValue(
+        makeDistillationOutput({
+          shouldPersist: true,
+          reason: "claims novel but gave nothing usable",
+          taskCategory: "   ",
+          skillMarkdown: "   ",
+        }),
+      );
+
+      const agent = buildAgent(deps);
+      await agent.run("run-1", makeRun());
+
+      expect(deps.agentSkillRepo.create).not.toHaveBeenCalled();
+      expect(deps.agentSkillRepo.displaceAndCreate).not.toHaveBeenCalled();
+      expect(deps.logger.warn).toHaveBeenCalledWith(
+        expect.objectContaining({ runId: "run-1" }),
+        expect.stringContaining("missing taskCategory or skillMarkdown"),
+      );
+      expect(deps.eventRepo.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          payloadJson: expect.objectContaining({
+            shouldPersist: false,
+            reason: "missing_required_skill_fields",
+            displacedSkillId: null,
+          }),
+        }),
+      );
+    });
+
+    it("skips persisting when taskCategory is present but skillMarkdown is missing entirely", async () => {
+      const deps = buildDeps();
+      deps.agentRunner.run.mockResolvedValue(
+        makeDistillationOutput({
+          shouldPersist: true,
+          reason: "r",
+          taskCategory: "auth middleware",
+        }),
+      );
+
+      const agent = buildAgent(deps);
+      await agent.run("run-1", makeRun());
+
+      expect(deps.agentSkillRepo.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("(n) description fallback when the model omits or blanks it", () => {
+    it("falls back to the generated description when description is omitted", async () => {
+      const deps = buildDeps();
+      const run = makeRun({ repo: "acme/widgets" });
+      deps.agentRunner.run.mockResolvedValue(
+        makeDistillationOutput({
+          shouldPersist: true,
+          reason: "novel",
+          name: "widget-caching",
+          taskCategory: "widget caching",
+          skillMarkdown: "Cache widgets aggressively.",
+        }),
+      );
+
+      const agent = buildAgent(deps);
+      await agent.run("run-1", run);
+
+      expect(deps.agentSkillRepo.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          description: "Use when working on widget caching in acme/widgets.",
+        }),
+      );
+    });
+
+    it("falls back to the generated description when description is whitespace-only", async () => {
+      const deps = buildDeps();
+      const run = makeRun({ repo: "acme/widgets" });
+      deps.agentRunner.run.mockResolvedValue(
+        makeDistillationOutput({
+          shouldPersist: true,
+          reason: "novel",
+          name: "widget-caching",
+          taskCategory: "widget caching",
+          skillMarkdown: "Cache widgets aggressively.",
+          description: "   ",
+        }),
+      );
+
+      const agent = buildAgent(deps);
+      await agent.run("run-1", run);
+
+      expect(deps.agentSkillRepo.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          description: "Use when working on widget caching in acme/widgets.",
+        }),
+      );
+    });
+  });
+
   describe("(i) No-skill backward-compat: empty priorSkills produces same output structure", () => {
     it("plannerAgent.run called with empty priorSkills works without error", async () => {
       const { PlannerAgent } = await import("../../src/agents/plannerAgent.js");

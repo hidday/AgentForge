@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import { z } from "zod";
 import { CodexRunner } from "../../src/runtime/codexRunner.js";
 import type { ProcessResult } from "../../src/runtime/runnerTypes.js";
+import { STRUCTURED_OUTPUT_BEGIN, STRUCTURED_OUTPUT_END } from "../../src/schemas/cliProtocol.js";
 
 function makeMockProcessRunner(result: ProcessResult) {
   return { execute: vi.fn().mockResolvedValue(result) };
@@ -97,5 +98,168 @@ END_STRUCTURED_OUTPUT`;
 
     expect(out.parsed.payload.value).toBe("ok");
     expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it("prepends --model before the whole arg list when baseArgs does not start with 'exec'", async () => {
+    const stdout = `${STRUCTURED_OUTPUT_BEGIN}\n{"success":true,"stage":"planner","payload":{"value":"ok"}}\n${STRUCTURED_OUTPUT_END}`;
+    const processRunner = makeMockProcessRunner({
+      stdout,
+      stderr: "",
+      exitCode: 0,
+      durationMs: 50,
+      timedOut: false,
+    });
+    const logger = makeMockLogger();
+    const runner = new CodexRunner(
+      processRunner as never,
+      "codex",
+      ["--json", "-"],
+      "gpt-5.6-sol",
+      logger as never,
+    );
+
+    await runner.run({ prompt: "x", workingDirectory: "/tmp", timeoutMs: 1000 }, "planner", echoSchema);
+
+    expect(processRunner.execute).toHaveBeenCalledWith(
+      expect.objectContaining({ args: ["--model", "gpt-5.6-sol", "--json", "-"] }),
+    );
+  });
+
+  it("prepends raw --model flags when baseArgs is empty", async () => {
+    const stdout = `${STRUCTURED_OUTPUT_BEGIN}\n{"success":true,"stage":"planner","payload":{"value":"ok"}}\n${STRUCTURED_OUTPUT_END}`;
+    const processRunner = makeMockProcessRunner({
+      stdout,
+      stderr: "",
+      exitCode: 0,
+      durationMs: 50,
+      timedOut: false,
+    });
+    const logger = makeMockLogger();
+    const runner = new CodexRunner(processRunner as never, "codex", [], "gpt-5.6-sol", logger as never);
+
+    await runner.run({ prompt: "x", workingDirectory: "/tmp", timeoutMs: 1000 }, "planner", echoSchema);
+
+    expect(processRunner.execute).toHaveBeenCalledWith(
+      expect.objectContaining({ args: ["--model", "gpt-5.6-sol"] }),
+    );
+  });
+});
+
+describe("CodexRunner stdin payload building", () => {
+  const successStdout = `${STRUCTURED_OUTPUT_BEGIN}\n{"success":true,"stage":"planner","payload":{"value":"ok"}}\n${STRUCTURED_OUTPUT_END}`;
+
+  it("prepends the system prompt, separated by '---', ahead of the user prompt on stdin", async () => {
+    const processRunner = makeMockProcessRunner({
+      stdout: successStdout,
+      stderr: "",
+      exitCode: 0,
+      durationMs: 50,
+      timedOut: false,
+    });
+    const logger = makeMockLogger();
+    const runner = new CodexRunner(
+      processRunner as never,
+      "codex",
+      ["exec", "-"],
+      "gpt-5.6-sol",
+      logger as never,
+    );
+
+    await runner.run(
+      {
+        prompt: "Implement the feature.",
+        systemPrompt: "You are the executor agent.",
+        workingDirectory: "/tmp",
+        timeoutMs: 1000,
+      },
+      "planner",
+      echoSchema,
+    );
+
+    const { stdinData } = processRunner.execute.mock.calls[0]![0] as { stdinData: string };
+    expect(stdinData).toBe("You are the executor agent.\n\n---\n\nImplement the feature.");
+  });
+
+  it("uses the bare prompt on stdin when no system prompt is provided", async () => {
+    const processRunner = makeMockProcessRunner({
+      stdout: successStdout,
+      stderr: "",
+      exitCode: 0,
+      durationMs: 50,
+      timedOut: false,
+    });
+    const logger = makeMockLogger();
+    const runner = new CodexRunner(
+      processRunner as never,
+      "codex",
+      ["exec", "-"],
+      "gpt-5.6-sol",
+      logger as never,
+    );
+
+    await runner.run(
+      { prompt: "Implement the feature.", workingDirectory: "/tmp", timeoutMs: 1000 },
+      "planner",
+      echoSchema,
+    );
+
+    const { stdinData } = processRunner.execute.mock.calls[0]![0] as { stdinData: string };
+    expect(stdinData).toBe("Implement the feature.");
+  });
+});
+
+describe("CodexRunner context passing", () => {
+  const successStdout = `${STRUCTURED_OUTPUT_BEGIN}\n{"success":true,"stage":"planner","payload":{"value":"ok"}}\n${STRUCTURED_OUTPUT_END}`;
+
+  it("passes a context object with runId/stage/runtime when input.runId is set", async () => {
+    const processRunner = makeMockProcessRunner({
+      stdout: successStdout,
+      stderr: "",
+      exitCode: 0,
+      durationMs: 50,
+      timedOut: false,
+    });
+    const logger = makeMockLogger();
+    const runner = new CodexRunner(
+      processRunner as never,
+      "codex",
+      ["exec", "-"],
+      "gpt-5.6-sol",
+      logger as never,
+    );
+
+    await runner.run(
+      { prompt: "x", workingDirectory: "/tmp", timeoutMs: 1000, runId: "run-codex-1" },
+      "planner",
+      echoSchema,
+    );
+
+    const { context } = processRunner.execute.mock.calls[0]![0] as {
+      context?: { runId: string; stage: string; runtime: string };
+    };
+    expect(context).toEqual({ runId: "run-codex-1", stage: "planner", runtime: "codex" });
+  });
+
+  it("omits the context object when input.runId is unset", async () => {
+    const processRunner = makeMockProcessRunner({
+      stdout: successStdout,
+      stderr: "",
+      exitCode: 0,
+      durationMs: 50,
+      timedOut: false,
+    });
+    const logger = makeMockLogger();
+    const runner = new CodexRunner(
+      processRunner as never,
+      "codex",
+      ["exec", "-"],
+      "gpt-5.6-sol",
+      logger as never,
+    );
+
+    await runner.run({ prompt: "x", workingDirectory: "/tmp", timeoutMs: 1000 }, "planner", echoSchema);
+
+    const { context } = processRunner.execute.mock.calls[0]![0] as { context?: unknown };
+    expect(context).toBeUndefined();
   });
 });

@@ -210,6 +210,52 @@ describe("OpenQuestionsPanel", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
 
+  it("omits untouched optional questions from the submitted payload", async () => {
+    mockApi.answerQuestions.mockResolvedValue({ ok: true, run: {} });
+
+    render(
+      <OpenQuestionsPanel
+        questions={[requiredQuestion, optionalQuestion]}
+        runId="run-1"
+      />,
+    );
+
+    const textareas = screen.getAllByRole("textbox") as HTMLTextAreaElement[];
+    // Only fill the required question; leave the optional one untouched.
+    await userEvent.type(textareas[0], "Prod target");
+
+    const submitBtn = screen.getByRole("button", { name: /submit answers/i });
+    await userEvent.click(submitBtn);
+
+    await waitFor(() => {
+      expect(mockApi.answerQuestions).toHaveBeenCalledWith("run-1", [
+        { questionId: "q1", answer: "Prod target" },
+      ]);
+    });
+  });
+
+  it("shows the generic fallback error message when submission rejects with a non-Error reason", async () => {
+    mockApi.answerQuestions.mockRejectedValue("network down");
+
+    render(
+      <OpenQuestionsPanel
+        questions={[requiredQuestion]}
+        runId="run-1"
+      />,
+    );
+
+    const textarea = screen.getAllByRole("textbox")[0] as HTMLTextAreaElement;
+    await userEvent.type(textarea, "My answer");
+
+    const submitBtn = screen.getByRole("button", { name: /submit answers/i });
+    await userEvent.click(submitBtn);
+
+    await waitFor(() => {
+      const alert = screen.getByRole("alert");
+      expect(alert.textContent).toContain("Failed to submit answers");
+    });
+  });
+
   it("shows error message on failed submission", async () => {
     mockApi.answerQuestions.mockRejectedValue(new Error("Unrecognised questionId"));
 

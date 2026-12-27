@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { transition, getValidEvents } from "../../src/orchestrator/stateMachine.js";
 import { RunState } from "../../src/domain/runState.js";
 import { RunEvent } from "../../src/domain/runEvent.js";
+import { StateTransitionError } from "../../src/utils/errors.js";
 
 describe("stateMachine - clarification transitions", () => {
   it("HumanClarificationNeeded + CLARIFICATION_PROVIDED → Planning", () => {
@@ -39,5 +40,45 @@ describe("stateMachine - clarification transitions", () => {
     const validEvents = getValidEvents(RunState.Failed);
     expect(validEvents).toHaveLength(1);
     expect(validEvents).toContain(RunEvent.RESET_TO_TODO);
+  });
+});
+
+describe("stateMachine - invalid transitions", () => {
+  it("throws StateTransitionError when the current state has no outgoing transitions at all", () => {
+    expect(() => transition(RunState.Done, RunEvent.PLAN_APPROVED)).toThrow(
+      StateTransitionError,
+    );
+    try {
+      transition(RunState.Done, RunEvent.PLAN_APPROVED);
+      throw new Error("expected transition to throw");
+    } catch (err) {
+      expect(err).toBeInstanceOf(StateTransitionError);
+      const stateTransitionError = err as StateTransitionError;
+      expect(stateTransitionError.fromState).toBe(RunState.Done);
+      expect(stateTransitionError.event).toBe(RunEvent.PLAN_APPROVED);
+      expect(stateTransitionError.message).toBe(
+        `No transition from state "${RunState.Done}" for event "${RunEvent.PLAN_APPROVED}"`,
+      );
+    }
+  });
+
+  it("throws StateTransitionError when the state exists but the event is not a valid transition for it", () => {
+    expect(() => transition(RunState.Todo, RunEvent.PLAN_APPROVED)).toThrow(
+      StateTransitionError,
+    );
+    try {
+      transition(RunState.Todo, RunEvent.PLAN_APPROVED);
+      throw new Error("expected transition to throw");
+    } catch (err) {
+      expect(err).toBeInstanceOf(StateTransitionError);
+      const stateTransitionError = err as StateTransitionError;
+      expect(stateTransitionError.fromState).toBe(RunState.Todo);
+      expect(stateTransitionError.event).toBe(RunEvent.PLAN_APPROVED);
+    }
+  });
+
+  it("getValidEvents returns an empty array for a terminal state with no outgoing transitions", () => {
+    const validEvents = getValidEvents(RunState.Done);
+    expect(validEvents).toEqual([]);
   });
 });

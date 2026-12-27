@@ -390,6 +390,114 @@ describe("OrchestratorService -- answer researcher integration", () => {
     });
   });
 
+  describe("non-blocking open questions path, with existing HumanAnswers", () => {
+    it("passes humanAnswers through to both the researcher and the re-plan call", async () => {
+      const { deps, runRepo, artifactRepo, eventRepo, plannerAgent, answerResearcherAgent, planReviewerAgent } =
+        buildDeps();
+      const svc = new OrchestratorService(deps as never);
+
+      const todoRun = makeRun({ state: RunState.Todo });
+      const planningRun = makeRun({ state: RunState.Planning, planVersion: 1 });
+      const planningRunV2 = makeRun({ state: RunState.Planning, planVersion: 2 });
+      const planReviewRun = makeRun({ state: RunState.PlanReview, planVersion: 2 });
+      const awaitingApprovalRun = makeRun({
+        state: RunState.AwaitingPlanApproval,
+        planVersion: 2,
+      });
+
+      const initialPlanWithQuestions = makePlan({
+        planVersion: 1,
+        openQuestions: [
+          { id: "q1", question: "Optional thing?", requiredForExecution: false },
+        ],
+      });
+      const revisedPlanCleared = makePlan({ planVersion: 2, openQuestions: [] });
+
+      setupStartRunHappyPath(deps, todoRun);
+
+      runRepo.findById.mockResolvedValue(planReviewRun);
+
+      runRepo.updateState
+        .mockResolvedValueOnce(planningRun)
+        .mockResolvedValueOnce(planReviewRun)
+        .mockResolvedValueOnce(awaitingApprovalRun);
+
+      runRepo.update
+        .mockResolvedValueOnce({
+          ...todoRun,
+          workingDirectory: "/tmp/worktree",
+          branchName: "ai/run-test1234",
+        })
+        .mockResolvedValueOnce(planningRun)
+        .mockResolvedValueOnce(planningRunV2);
+
+      const humanAnswersArtifact: Artifact = {
+        id: "artifact-human-answers-1",
+        runId: "run-1",
+        type: "HumanAnswers",
+        version: 1,
+        payloadJson: {
+          answers: [{ questionId: "q0", answer: "Earlier human answer" }],
+        },
+        rawText: "{}",
+        createdAt: new Date(),
+      };
+
+      artifactRepo.findLatestByType.mockImplementation((_runId: string, type: string) => {
+        if (type === "ResearchedAnswers") return Promise.resolve(null);
+        if (type === "Plan") return Promise.resolve(makePlanArtifact(revisedPlanCleared));
+        if (type === "TaskBundle") return Promise.resolve(makeTaskBundleArtifact(makeTaskBundle()));
+        if (type === "HumanAnswers") return Promise.resolve(humanAnswersArtifact);
+        return Promise.resolve(null);
+      });
+
+      plannerAgent.run
+        .mockResolvedValueOnce(initialPlanWithQuestions)
+        .mockResolvedValueOnce(revisedPlanCleared);
+
+      answerResearcherAgent.run.mockResolvedValue({
+        summary: "Resolved 1 question.",
+        answers: [
+          {
+            questionId: "q1",
+            question: "Optional thing?",
+            answer: "Yes do it.",
+            confidence: "high",
+            sources: [],
+          },
+        ],
+        completedAt: "2026-05-17T12:00:00Z",
+      });
+
+      planReviewerAgent.run.mockResolvedValue({
+        overallVerdict: "approved",
+        summary: "OK",
+        findings: [],
+      });
+
+      await svc.startRun("LIN-1");
+
+      // The researcher call must have received the pre-existing human answers.
+      expect(answerResearcherAgent.run).toHaveBeenCalledWith(
+        initialPlanWithQuestions,
+        expect.anything(),
+        "run-1",
+        expect.objectContaining({
+          humanAnswers: [{ questionId: "q0", answer: "Earlier human answer" }],
+        }),
+      );
+
+      // The re-plan call must also have received the same human answers.
+      expect(plannerAgent.run.mock.calls[1]![2]).toMatchObject({
+        humanAnswers: [{ questionId: "q0", answer: "Earlier human answer" }],
+      });
+
+      expect(eventRepo.create.mock.calls.map((c: unknown[]) => (c[0] as { eventType: string }).eventType)).toContain(
+        "RESEARCH_COMPLETED",
+      );
+    });
+  });
+
   describe("blocking questions remain after research", () => {
     it("transitions to HumanClarificationNeeded when revised plan still has blockers", async () => {
       const { deps, runRepo, artifactRepo, eventRepo, plannerAgent, answerResearcherAgent, planReviewerAgent } =

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, writeFileSync, rmSync, existsSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
@@ -35,6 +35,14 @@ const noopLogger = {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
 } as any;
 
+describe("GitError", () => {
+  it("stringifies a non-Error cause", () => {
+    const err = new GitError("fetch", "/repo", "a plain string failure");
+    expect(err.message).toBe("git fetch failed in /repo: a plain string failure");
+    expect(err.name).toBe("GitError");
+  });
+});
+
 describe("GitService", () => {
   let repoPath: string;
   let svc: GitService;
@@ -46,6 +54,12 @@ describe("GitService", () => {
 
   afterEach(() => {
     rmSync(repoPath, { recursive: true, force: true });
+  });
+
+  describe("fetch", () => {
+    it("throws GitError when there is no origin remote configured", async () => {
+      await expect(svc.fetch(repoPath)).rejects.toThrow(GitError);
+    });
   });
 
   describe("currentBranch", () => {
@@ -75,6 +89,15 @@ describe("GitService", () => {
       writeFileSync(join(repoPath, "new.txt"), "hello");
       expect(await svc.hasChanges(repoPath)).toBe(true);
     });
+
+    it("throws GitError for a non-git directory", async () => {
+      const notGitDir = mkdtempSync(join(tmpdir(), "gitservice-notgit-"));
+      try {
+        await expect(svc.hasChanges(notGitDir)).rejects.toThrow(GitError);
+      } finally {
+        rmSync(notGitDir, { recursive: true, force: true });
+      }
+    });
   });
 
   describe("commitAll", () => {
@@ -91,6 +114,84 @@ describe("GitService", () => {
       await svc.commitAll(repoPath, "empty commit");
       const logAfter = git(["log", "--oneline"], repoPath);
       expect(logAfter).toBe(logBefore);
+    });
+
+    it("throws GitError when the commit itself fails", async () => {
+      // A rejecting pre-commit hook makes `git commit` fail even though
+      // there are staged changes, exercising the catch around the commit call.
+      mkdirSync(join(repoPath, "hooks"));
+      writeFileSync(join(repoPath, "hooks", "pre-commit"), "#!/bin/sh\nexit 1\n", {
+        mode: 0o755,
+      });
+      git(["config", "core.hooksPath", "hooks"], repoPath);
+      writeFileSync(join(repoPath, "file2.txt"), "content");
+
+      await expect(svc.commitAll(repoPath, "should fail")).rejects.toThrow(GitError);
+    });
+  });
+
+  describe("push", () => {
+    let bareDir: string;
+
+    beforeEach(() => {
+      bareDir = mkdtempSync(join(tmpdir(), "gitservice-push-bare-"));
+      git(["clone", "--bare", repoPath, bareDir], tmpdir());
+      git(["remote", "add", "origin", bareDir], repoPath);
+    });
+
+    afterEach(() => {
+      rmSync(bareDir, { recursive: true, force: true });
+    });
+
+    it("pushes the branch to origin", async () => {
+      git(["checkout", "-b", "push-me"], repoPath);
+      await svc.push(repoPath, "push-me");
+
+      const remoteBranches = git(["ls-remote", "--heads", bareDir], repoPath);
+      expect(remoteBranches).toContain("push-me");
+    });
+
+    it("throws GitError when the push target is invalid", async () => {
+      git(["checkout", "-b", "no-remote-branch"], repoPath);
+      await expect(svc.push(repoPath, "")).rejects.toThrow(GitError);
+    });
+  });
+
+  describe("commitAndPush", () => {
+    let bareDir: string;
+
+    beforeEach(() => {
+      bareDir = mkdtempSync(join(tmpdir(), "gitservice-candp-bare-"));
+      git(["clone", "--bare", repoPath, bareDir], tmpdir());
+      git(["remote", "add", "origin", bareDir], repoPath);
+    });
+
+    afterEach(() => {
+      rmSync(bareDir, { recursive: true, force: true });
+    });
+
+    it("asserts the branch, commits, and pushes in sequence", async () => {
+      git(["checkout", "-b", "candp-branch"], repoPath);
+      writeFileSync(join(repoPath, "candp.txt"), "content");
+
+      await svc.commitAndPush(repoPath, "candp-branch", "commit and push");
+
+      const log = git(["log", "--oneline"], repoPath);
+      expect(log).toContain("commit and push");
+      const remoteBranches = git(["ls-remote", "--heads", bareDir], repoPath);
+      expect(remoteBranches).toContain("candp-branch");
+    });
+
+    it("rejects with BranchMismatchError without pushing when on the wrong branch", async () => {
+      git(["checkout", "-b", "actual-branch"], repoPath);
+      writeFileSync(join(repoPath, "candp2.txt"), "content");
+
+      await expect(
+        svc.commitAndPush(repoPath, "expected-branch", "should not push"),
+      ).rejects.toThrow(BranchMismatchError);
+
+      const remoteBranches = git(["ls-remote", "--heads", bareDir], repoPath);
+      expect(remoteBranches).not.toContain("expected-branch");
     });
   });
 
@@ -110,6 +211,14 @@ describe("GitService", () => {
       expect(stat).toContain("gitdir:");
     });
 
+    it("throws GitError when the branch already exists and resetIfExists is not set", async () => {
+      git(["branch", "taken-branch"], repoPath);
+      const wtPath = join(repoPath, ".worktrees", "taken-wt");
+      await expect(svc.createWorktree(repoPath, wtPath, "taken-branch", "main")).rejects.toThrow(
+        GitError,
+      );
+    });
+
     it("removeWorktree removes the worktree", async () => {
       const wtPath = join(repoPath, ".worktrees", "test-wt2");
       await svc.createWorktree(repoPath, wtPath, "branch2", "main");
@@ -117,6 +226,12 @@ describe("GitService", () => {
 
       await svc.removeWorktree(repoPath, wtPath);
       expect(existsSync(wtPath)).toBe(false);
+    });
+
+    it("removeWorktree swallows errors for a path git does not know about (best-effort)", async () => {
+      await expect(
+        svc.removeWorktree(repoPath, join(repoPath, ".worktrees", "never-existed")),
+      ).resolves.toBeUndefined();
     });
   });
 
@@ -164,6 +279,45 @@ describe("GitService", () => {
       await svc.removeWorktree(repoPath, result.worktreePath);
     });
 
+    it("removes a leftover worktree directory already sitting at the target path", async () => {
+      const runId = "aaaaaaaa-3456-7890-abcd-ef1234567890";
+      const branchName = "hidday/pry-200-leftover-dir";
+      const shortId = runId.slice(0, 8);
+      const dirName = buildWorktreeDirName(shortId, branchName);
+      const targetPath = join(repoPath, ".worktrees", dirName);
+
+      // Simulate a crashed prior run that left a real worktree registered at
+      // exactly the deterministic path setupRunWorktree will reuse.
+      await svc.createWorktree(repoPath, targetPath, "leftover-branch-for-dir", "main");
+      expect(existsSync(targetPath)).toBe(true);
+
+      const result = await svc.setupRunWorktree(repoPath, runId, "main", branchName);
+
+      expect(result.worktreePath).toBe(targetPath);
+      expect(await svc.currentBranch(result.worktreePath)).toBe(branchName);
+
+      await svc.removeWorktree(repoPath, result.worktreePath);
+    });
+
+    it("warns and resets the local branch when origin/<branch> already exists", async () => {
+      const runId = "bbbbbbbb-3456-7890-abcd-ef1234567890";
+      const branchName = "hidday/pry-201-already-on-origin";
+
+      // Push the branch to origin first so remoteBranchExists() is true.
+      const seedWtPath = join(repoPath, ".worktrees", "seed-wt");
+      await svc.createWorktree(repoPath, seedWtPath, branchName, "main");
+      git(["push", "origin", branchName], seedWtPath);
+      await svc.removeWorktree(repoPath, seedWtPath);
+      git(["branch", "-D", branchName], repoPath);
+
+      expect(await svc.remoteBranchExists(repoPath, branchName)).toBe(true);
+
+      const result = await svc.setupRunWorktree(repoPath, runId, "main", branchName);
+
+      expect(await svc.currentBranch(result.worktreePath)).toBe(branchName);
+      await svc.removeWorktree(repoPath, result.worktreePath);
+    });
+
     it("recovers when the branch is checked out in a stale worktree", async () => {
       // Simulate a prior run that left both a branch and a worktree admin record.
       const branchName = "hidday/pry-100-stale-wt";
@@ -183,9 +337,29 @@ describe("GitService", () => {
     });
   });
 
+  describe("pruneWorktrees", () => {
+    it("swallows errors for a non-git directory (best-effort cleanup)", async () => {
+      const notGitDir = mkdtempSync(join(tmpdir(), "gitservice-notgit3-"));
+      try {
+        await expect(svc.pruneWorktrees(notGitDir)).resolves.toBeUndefined();
+      } finally {
+        rmSync(notGitDir, { recursive: true, force: true });
+      }
+    });
+  });
+
   describe("findWorktreeForBranch", () => {
     it("returns null when no worktree has the branch", async () => {
       expect(await svc.findWorktreeForBranch(repoPath, "nope")).toBeNull();
+    });
+
+    it("throws GitError for a non-git directory", async () => {
+      const notGitDir = mkdtempSync(join(tmpdir(), "gitservice-notgit2-"));
+      try {
+        await expect(svc.findWorktreeForBranch(notGitDir, "nope")).rejects.toThrow(GitError);
+      } finally {
+        rmSync(notGitDir, { recursive: true, force: true });
+      }
     });
 
     it("returns the worktree path when a worktree has the branch", async () => {
@@ -229,6 +403,14 @@ describe("GitService", () => {
       expect(buildWorktreeDirName("abcdefgh", "hidday/PRY-12-FIX-Bug")).toBe(
         "run-abcdefgh-pry-12-fix-bug",
       );
+    });
+
+    it("stops adding slug parts once the length cap would be exceeded, even with parts left", () => {
+      // "tiny" would push the slug past maxLen (30) before maxParts (4) is
+      // reached, so the loop must break early and keep the shorter result.
+      expect(
+        buildWorktreeDirName("abcdefgh", "eng-1-twentycharacterslong-alsolong-tiny-extra"),
+      ).toBe("run-abcdefgh-eng-1-twentycharacterslong-alsolong");
     });
 
     it("falls back to run-<shortId> when no issue id is present", () => {
