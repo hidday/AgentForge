@@ -232,6 +232,28 @@ describe("OpenQuestionsPanel", () => {
     });
   });
 
+  it("falls back to a generic error message for a non-Error rejection", async () => {
+    mockApi.answerQuestions.mockRejectedValue("network blip");
+
+    render(
+      <OpenQuestionsPanel
+        questions={[requiredQuestion]}
+        runId="run-1"
+      />,
+    );
+
+    const textarea = screen.getAllByRole("textbox")[0] as HTMLTextAreaElement;
+    await userEvent.type(textarea, "My answer");
+
+    const submitBtn = screen.getByRole("button", { name: /submit answers/i });
+    await userEvent.click(submitBtn);
+
+    await waitFor(() => {
+      const alert = screen.getByRole("alert");
+      expect(alert.textContent).toContain("Failed to submit answers");
+    });
+  });
+
   it("renders in readOnly mode without submit button", () => {
     render(
       <OpenQuestionsPanel

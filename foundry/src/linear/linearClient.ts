@@ -92,7 +92,7 @@ export class MockLinearClient implements LinearClient {
     if (!issue) {
       throw new Error(`Mock: Issue ${issueId} not found`);
     }
-    return Promise.resolve({ ...issue });
+    return Promise.resolve({ ...issue, labels: [...issue.labels] });
   }
 
   getRelatedContext(issueId: string): Promise<RelatedIssueContext> {
