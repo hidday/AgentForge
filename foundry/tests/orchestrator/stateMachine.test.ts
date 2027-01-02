@@ -2,6 +2,46 @@ import { describe, it, expect } from "vitest";
 import { transition, getValidEvents } from "../../src/orchestrator/stateMachine.js";
 import { RunState } from "../../src/domain/runState.js";
 import { RunEvent } from "../../src/domain/runEvent.js";
+import { StateTransitionError } from "../../src/utils/errors.js";
+
+describe("stateMachine - invalid transitions", () => {
+  it("throws StateTransitionError when the state has no outgoing transitions at all (Done)", () => {
+    expect(() => transition(RunState.Done, RunEvent.RUN_REQUESTED)).toThrow(
+      StateTransitionError,
+    );
+    try {
+      transition(RunState.Done, RunEvent.RUN_REQUESTED);
+      throw new Error("expected transition to throw");
+    } catch (err) {
+      expect(err).toBeInstanceOf(StateTransitionError);
+      const typed = err as StateTransitionError;
+      expect(typed.fromState).toBe(RunState.Done);
+      expect(typed.event).toBe(RunEvent.RUN_REQUESTED);
+    }
+  });
+
+  it("getValidEvents returns an empty array for a state with no outgoing transitions (Done)", () => {
+    expect(getValidEvents(RunState.Done)).toEqual([]);
+  });
+
+  it("throws StateTransitionError when the state exists in the table but the event is not valid for it", () => {
+    // Todo has transitions for other events, but not PLAN_CREATED.
+    expect(() => transition(RunState.Todo, RunEvent.PLAN_CREATED)).toThrow(
+      StateTransitionError,
+    );
+    try {
+      transition(RunState.Todo, RunEvent.PLAN_CREATED);
+      throw new Error("expected transition to throw");
+    } catch (err) {
+      expect(err).toBeInstanceOf(StateTransitionError);
+      const typed = err as StateTransitionError;
+      expect(typed.fromState).toBe(RunState.Todo);
+      expect(typed.event).toBe(RunEvent.PLAN_CREATED);
+      expect(typed.message).toContain(RunState.Todo);
+      expect(typed.message).toContain(RunEvent.PLAN_CREATED);
+    }
+  });
+});
 
 describe("stateMachine - clarification transitions", () => {
   it("HumanClarificationNeeded + CLARIFICATION_PROVIDED → Planning", () => {
